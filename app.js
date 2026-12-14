@@ -29,7 +29,7 @@
     return el;
   }
   const hoy = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
-  const masDias = (f, d) => { const t = new Date(f + 'T12:00:00'); t.setDate(t.getDate() + d); return t.toISOString().slice(0, 10); };
+  const masDias = (f, d) => { const t = new Date(f + 'T00:00:00Z'); t.setUTCDate(t.getUTCDate() + d); return t.toISOString().slice(0, 10); };
   const fFecha = (d, hora) => (d ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(d) ? d + 'T12:00:00' : d).toLocaleString('es-MX', hora ? { dateStyle: 'medium', timeStyle: 'short' } : { dateStyle: 'medium' }) : '—');
   const nf = (min, max) => new Intl.NumberFormat('es-MX', { minimumFractionDigits: min, maximumFractionDigits: max });
   const mon = (d) => new Intl.NumberFormat('es-MX', { style: 'currency', currency: 'MXN', minimumFractionDigits: d, maximumFractionDigits: d });
@@ -220,7 +220,7 @@
     return h('td', { class: 'txt', title: v || '' }, v || '—');
   }
   function csv(nombre, cols, filas) {
-    const esc = (v) => { let s = v === null || v === undefined ? '' : String(v); if (/^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
+    const esc = (v) => { let s = v === null || v === undefined ? '' : String(v); if (typeof v !== 'number' && /^[=+\-@\t\r]/.test(s)) s = "'" + s; return '"' + s.replace(/"/g, '""') + '"'; };
     const txt = '﻿' + [cols.map(esc).join(',')].concat(filas.map((f) => f.map(esc).join(','))).join('\r\n');
     const a = h('a', { href: URL.createObjectURL(new Blob([txt], { type: 'text/csv;charset=utf-8' })), download: nombre + '_' + hoy() + '.csv' }); document.body.append(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
   }
@@ -321,6 +321,14 @@
       const f = formulario(m.campos, base, ctxCalc); const chk = m.tipo === 'checklist' ? editorChecklist(m, base) : null;
       const btn = h('button', { class: 'btn primary', type: 'submit' }, r ? 'Guardar corrección' : 'Guardar');
       const varios = !r && m.tipo === 'tabla'; let seguir = false;
+      // Formatos con traeSR: en una captura nueva se pueden traer del POS los valores del día elegido; quien captura los valida y guarda.
+      const btnSR = !r && m.traeSR && esRol(...SR_VER) ? h('button', { class: 'btn', type: 'button', onclick: async () => { if (!fecha.value) return; btnSR.disabled = true;
+        try { const v = window.LDCalc.srParaCaptura(await srLeer(fecha.value, fecha.value, ['ventas_dia', 'cortes']), fecha.value);
+          if (!v) { toast('Soft Restaurant no tiene ventas importadas del ' + fFecha(fecha.value) + '. Impórtalas en "Reportes de ventas" o captura a mano.', 'bad'); btnSR.disabled = false; return; }
+          const nuevos = Object.assign({}, f.leer()); m.traeSR.forEach((k) => { if (v[k] !== null && v[k] !== undefined) nuevos[k] = v[k]; else delete nuevos[k]; });
+          d.close(); editar(null, { fecha: fecha.value, suc: suc ? suc.value : '', datos: nuevos, n: previo && previo.n, sr: true });
+          toast(v.cortes_abiertos ? 'Valores traídos del POS. Ojo: hay ' + v.cortes_abiertos + ' turno(s) sin cerrar ese día; el total puede cambiar.' : 'Valores traídos de Soft Restaurant. Revísalos antes de guardar.', v.cortes_abiertos ? 'bad' : 'ok');
+        } catch (e) { btnSR.disabled = false; } } }, 'Traer de Soft Restaurant') : null;
       const btnMas = varios ? h('button', { class: 'btn', type: 'button', onclick: () => { seguir = true; form.requestSubmit(); } }, 'Guardar y agregar otro') : null;
       const form = h('form', { class: 'stack', onsubmit: async (e) => { e.preventDefault(); const otro = seguir; seguir = false; if (!f.validar() || (chk && !chk.validar())) return;
         const datos = f.leer(); if (chk) datos.items = chk.leer();
@@ -334,7 +342,8 @@
             editar(null, { fecha: fecha.value, suc: suc ? suc.value : '', datos: rep, n: ((previo && previo.n) || 0) + 1 }); }
         } catch (err) { btn.disabled = false; if (btnMas) btnMas.disabled = false; } } },
         previo && previo.n ? h('div', { class: 'notice' }, previo.n + ' registro(s) guardado(s) en esta captura. Continúa con el siguiente o cierra la ventana.') : null,
-        h('div', { class: 'form-grid' }, h('label', { class: 'field' }, unico ? 'Vigente a partir de *' : 'Fecha *', fecha), suc ? h('label', { class: 'field' }, 'Sucursal', suc) : null),
+        previo && previo.sr ? h('div', { class: 'notice' }, 'Los importes vienen de Soft Restaurant para la fecha elegida. Valídalos contra el corte, completa lo que falte (propina, hoja manual) y guarda. Si cambias la fecha, vuelve a traerlos.') : null,
+        h('div', { class: 'form-grid' }, h('label', { class: 'field' }, unico ? 'Vigente a partir de *' : 'Fecha *', fecha), suc ? h('label', { class: 'field' }, 'Sucursal', suc) : null, btnSR ? h('div', { class: 'field' }, h('span', {}, 'Punto de venta'), btnSR) : null),
         f.nodo, chk ? chk.nodo : null, h('div', { class: 'row' }, h('span', { class: 'grow small muted' }, '* obligatorio · Quedará a tu nombre y pasará a revisión de: ' + rolesTxt(m.rev)), btnMas, btn));
       const d = dialogo((r ? 'Corregir · ' : unico ? 'Actualizar · ' : 'Nuevo · ') + m.nombre, form);
       if (previo) { const primero = f.nodo.querySelector('input:not([type=file]), select, textarea'); if (primero) primero.focus(); }
@@ -387,6 +396,58 @@
       extra.costos = { insumosCompra: precios }; }
     let res; try { res = window.LDCalc.VISTAS[v.clave](src, extra); } catch (e) { res = { avisos: ['No fue posible calcular la vista: ' + e.message], bloques: [] }; }
     view.lastChild.remove(); view.append(...pintarBloques(res));
+  }
+
+  // ---------------------------------------------------------------- Soft Restaurant: ventas importadas del POS (solo lectura)
+  // Los mismos puestos que define la base en sr_puede_ver / sr_puede_sincronizar: aquí solo se decide qué mostrar.
+  const SR_VER = ['super_admin', 'direccion', 'administrador', 'jefe_operaciones', 'analista_contable'], SR_SYNC = ['super_admin', 'direccion', 'administrador'];
+  async function srLeer(desde, hasta, reportes) {
+    const out = []; const PAG = 1000; out.incompleto = false;
+    for (let i = 0; ; i++) { if (i >= 80) { out.incompleto = true; break; } let q = db.from('sr_datos').select('reporte, empresa, fecha, clave, datos').gte('fecha', desde).lte('fecha', hasta);
+      if (reportes) q = q.in('reporte', reportes);
+      const d = await run(q.order('fecha', { ascending: false }).order('reporte').order('empresa').order('clave').range(i * PAG, i * PAG + PAG - 1)); out.push(...(d || [])); if (!d || d.length < PAG) break; }
+    return out;
+  }
+  async function srSincronizar(desde, hasta, avance) {
+    // La función acepta 10 días por llamada: los periodos largos se parten y se importan en orden.
+    const tramos = []; for (let a = desde; a <= hasta; a = masDias(a, 10)) tramos.push([a, masDias(a, 9) > hasta ? hasta : masDias(a, 9)]);
+    let filas = 0; const avisos = []; let hechos = 0;
+    const falla = (m) => { const e = new Error(hechos ? m + ' Se importaron ' + hechos + ' de ' + tramos.length + ' tramos (hasta ' + tramos[hechos - 1][1] + ').' : m); e.parcial = hechos > 0; return e; };
+    for (let i = 0; i < tramos.length; i++) { avance('Importando ' + tramos[i][0] + ' a ' + tramos[i][1] + ' (' + (i + 1) + ' de ' + tramos.length + ')…');
+      const { data, error } = await db.functions.invoke('sr-sync', { body: { desde: tramos[i][0], hasta: tramos[i][1] } });
+      if (error) { let m = error.message; try { const j = await error.context.json(); if (j && j.error) m = j.error; } catch (e) { /* sin detalle */ } throw falla(m); }
+      if (data && data.error) throw falla(data.error); hechos++; filas += (data && data.filas) || 0; ((data && data.avisos) || []).forEach((x) => avisos.push(x)); }
+    return { filas, avisos };
+  }
+  async function paginaSR() {
+    const view = $('view'); const h0 = hoy(); const desde = h('input', { type: 'date', value: h0.slice(0, 8) + '01', max: h0 }), hasta = h('input', { type: 'date', value: h0, max: h0 });
+    const cuerpo = h('div', { class: 'stack' }); const estado = h('span', { class: 'small muted' });
+    const valido = () => { if (!desde.value || !hasta.value || desde.value > hasta.value) { toast('Revisa el periodo: la fecha inicial debe ser anterior a la final.', 'bad'); return false; }
+      if ((new Date(hasta.value) - new Date(desde.value)) / 86400000 > 400) { toast('Elige un periodo de hasta 400 días.', 'bad'); return false; } return true; };
+    let turno = 0;
+    async function cargar() { if (!valido()) return; const mio = ++turno; cuerpo.replaceChildren(h('p', { class: 'muted' }, 'Cargando…'));
+     try {
+      const datos = await srLeer(desde.value, hasta.value); const capturas = puede('ld08_ventas_diarias', 'ver') ? await leer('ld08_ventas_diarias') : null;
+      const { data: logs } = await db.from('sr_sync_log').select('iniciado_en, terminado_en, origen, ok, filas, mensaje').order('iniciado_en', { ascending: false }).limit(1);
+      const { data: ult } = await db.from('sr_datos').select('fecha, datos').eq('reporte', 'ventas_dia').order('fecha', { ascending: false }).limit(90);
+      const u = (ult || []).find((x) => x.datos && x.datos.total > 0); const l = (logs || [])[0];
+      const extra = { ultimoDia: u ? fFecha(u.fecha) : null, ultimaSync: l ? fFecha(l.iniciado_en, true) + ' (' + (l.origen === 'auto' ? 'automática' : 'manual') + ', ' + (l.terminado_en === null ? 'en curso' : l.ok ? 'correcta' : 'con errores: ' + (l.mensaje || '')) + ')' : null };
+      let res; try { res = window.LDCalc.SR(datos, capturas, { desde: desde.value, hasta: hasta.value }, extra); } catch (e) { res = { avisos: ['No fue posible calcular los reportes: ' + e.message], bloques: [] }; }
+      if (!l) res.avisos.unshift('Aún no se ha importado información de Soft Restaurant.' + (esRol(...SR_SYNC) ? ' Usa "Importar de Soft Restaurant" para traer el periodo elegido.' : ' Pide a Administración o Dirección que la importe.'));
+      if (datos.incompleto) res.avisos.unshift('El periodo tiene demasiados renglones y se muestra incompleto: elige un periodo más corto.');
+      if (mio === turno) cuerpo.replaceChildren(...pintarBloques(res));
+     } catch (e) { if (mio === turno) cuerpo.replaceChildren(h('div', { class: 'notice' }, 'No fue posible cargar los reportes: ' + msgErr(e))); } }
+    const btnSync = esRol(...SR_SYNC) ? h('button', { class: 'btn primary', type: 'button', onclick: async () => { if (!valido()) return; btnSync.disabled = true;
+      try { const r = await srSincronizar(desde.value, hasta.value, (t) => { estado.textContent = t; }); estado.textContent = '';
+        toast(r.avisos.length ? 'Importación con avisos: ' + r.avisos.slice(0, 2).join(' · ') : 'Importación completa: ' + r.filas + ' renglones', r.avisos.length ? 'bad' : 'ok'); await cargar();
+      } catch (e) { estado.textContent = ''; toast((e.parcial ? 'Importación incompleta: ' : 'No se importó: ') + msgErr(e), 'bad'); if (e.parcial) await cargar(); } btnSync.disabled = false; } }, 'Importar de Soft Restaurant') : null;
+    view.replaceChildren(h('div', { class: 'page-head' }, h('button', { class: 'btn sm menu-btn', type: 'button', onclick: () => $('sidebar').classList.toggle('open') }, '☰'),
+        h('div', { class: 'grow' }, h('div', { class: 'small muted' }, 'Soft Restaurant · punto de venta'), h('h1', {}, 'Reportes de ventas'),
+          h('p', { class: 'muted' }, 'Información importada de Soft Restaurant Admin. Es de solo consulta: no se captura ni se modifica aquí, y no sustituye la revisión de los formatos.')),
+        h('button', { class: 'btn', type: 'button', onclick: () => window.print() }, 'Imprimir / PDF')),
+      h('div', { class: 'card' }, h('div', { class: 'row' }, h('label', { class: 'field' }, 'Desde', desde), h('label', { class: 'field' }, 'Hasta', hasta),
+        h('button', { class: 'btn', type: 'button', onclick: cargar }, 'Aplicar'), btnSync, estado)), cuerpo);
+    await cargar();
   }
 
   // ---------------------------------------------------------------- inicio y pendientes de revisión
@@ -551,6 +612,7 @@
     LIBROS.forEach((l) => { const mods = MODULOS.filter((m) => m.libro === l.clave && puede(m.clave, 'ver')); const vis = VISTAS.filter((v) => v.libro === l.clave && vistaVisible(v));
       if (!mods.length && !vis.length) return;
       kids.push(h('details', {}, h('summary', {}, l.nombre), vis.map((v) => item('v/' + v.clave, '◆ ' + v.nombre)), mods.map((m) => item('m/' + m.clave, m.nombre, { 'data-mod': m.clave })))); });
+    if (esRol(...SR_VER)) kids.push(h('details', {}, h('summary', {}, 'Soft Restaurant · Ventas'), item('sr', '◆ Reportes de ventas')));
     const adm = [esRol('super_admin', 'administrador') ? item('usuarios', 'Usuarios') : null, esRol('super_admin', 'direccion', 'administrador') ? item('permisos', 'Roles y permisos') : null,
       esRol('super_admin', 'administrador') ? item('sucursales', 'Sucursales') : null, esRol('super_admin', 'direccion') ? item('auditoria', 'Bitácora de auditoría') : null, esRol('super_admin') ? item('marca', 'Marca') : null].filter(Boolean);
     if (adm.length) kids.push(h('details', { open: true }, h('summary', {}, 'Administración'), adm));
@@ -563,6 +625,7 @@
       if (r.startsWith('m/')) { const m = MOD.get(r.slice(2)); if (m && puede(m.clave, 'ver')) return await paginaModulo(m); }
       else if (r.startsWith('v/')) { const v = VISTAS.find((x) => x.clave === r.slice(2)); if (v && vistaVisible(v)) return await paginaVista(v); }
       else if (r === 'revision') return await paginaRevision();
+      else if (r === 'sr' && esRol(...SR_VER)) return await paginaSR();
       else if (r === 'usuarios' && esRol('super_admin', 'administrador')) return await paginaUsuarios();
       else if (r === 'permisos' && esRol('super_admin', 'direccion', 'administrador')) return await paginaPermisos();
       else if (r === 'sucursales' && esRol('super_admin', 'administrador')) return await paginaSucursales();

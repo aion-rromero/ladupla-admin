@@ -378,8 +378,76 @@
         { titulo: 'Insumos por urgencia', tabla: { cols: ['Estado', 'Ubicación', 'Insumo', 'Unidad', 'Existencia', 'Fecha del conteo', 'Mínimo', 'Punto de reorden', 'Máximo', 'Compra sugerida'], fmts: ['txt', 'txt', 'txt', 'txt', 'num2', 'txt', 'num2', 'num2', 'num2', 'num2'], filas: out } }] };
   }
 
+  // ---------------------------------------------------------------- Soft Restaurant (ventas importadas del POS)
+  // datos: renglones de sr_datos {reporte, empresa, fecha, clave, datos}. capturas: registros de ld08_ventas_diarias.
+  // Convención de Soft Restaurant: "total" incluye impuestos; la venta sin impuestos es total − impuestos.
+  function vistaSR(datos, capturas, rango, extra) {
+    const x = extra || {}; const de = (r) => datos.filter((d) => d.reporte === r); const num = (v) => (typeof v === 'number' && isFinite(v) ? v : 0);
+    // Un renglón por fecha: si la cuenta tiene varias empresas, se suman (los cortes ya se suman por fecha).
+    const SUMA = ['numero_de_tickets', 'clientes', 'valor_venta', 'descuentos', 'subtotal', 'impuestos', 'total', 'total_con_propina']; const porDiaM = new Map();
+    de('ventas_dia').forEach((d) => { const o = porDiaM.get(d.fecha) || { fecha: d.fecha, datos: {} }; SUMA.forEach((k) => { o.datos[k] = r2((o.datos[k] || 0) + num(d.datos[k])); }); porDiaM.set(d.fecha, o); });
+    const dia = Array.from(porDiaM.values()).sort((a, b) => (a.fecha < b.fecha ? 1 : -1)); dia.forEach((d) => { d.datos.ticket_promedio = d.datos.numero_de_tickets ? r2(d.datos.total / d.datos.numero_de_tickets) : null; }); const avisos = [];
+    const empresas = new Set(datos.map((d) => d.empresa)); if (empresas.size > 1) avisos.push('La cuenta de Soft Restaurant tiene ' + empresas.size + ' empresas: los importes se muestran sumados.');
+    if (x.ultimaSync) avisos.push('Última importación: ' + x.ultimaSync + '.');
+    if (x.ultimoDia) avisos.push('Último día con ventas en Soft Restaurant: ' + x.ultimoDia + '. Si faltan días recientes, revisa en el POS que los turnos estén cerrados y que la sucursal esté sincronizando con Soft Restaurant Admin; la plataforma solo puede traer lo que ya está ahí.');
+    if (!datos.length) avisos.push('No hay ventas importadas de Soft Restaurant en el periodo ' + rango.desde + ' a ' + rango.hasta + '.');
+    const cortes = de('cortes'); const porFecha = (lista, campo) => { const m = new Map(); lista.forEach((d) => m.set(d.fecha, (m.get(d.fecha) || 0) + num(d.datos[campo]))); return m; };
+    const efe = porFecha(cortes, 'efectivo'), tar = porFecha(cortes, 'tarjetas'), otr = new Map(); cortes.forEach((d) => otr.set(d.fecha, (otr.get(d.fecha) || 0) + num(d.datos.vales) + num(d.datos.otros)));
+    const tot = sum(dia, (d) => num(d.datos.total)), imp = sum(dia, (d) => num(d.datos.impuestos)), tk = sum(dia, (d) => num(d.datos.numero_de_tickets)), des = sum(dia, (d) => num(d.datos.descuentos));
+    const bloques = !datos.length ? [] : [{ titulo: 'Resumen del periodo ' + rango.desde + ' a ' + rango.hasta, kpis: [{ l: 'Venta total (con impuestos)', v: r2(tot), f: 'dinero' }, { l: 'Venta sin impuestos', v: r2(tot - imp), f: 'dinero' }, { l: 'Tickets', v: tk, f: 'num' },
+      { l: 'Ticket promedio', v: tk ? r2(tot / tk) : null, f: 'dinero' }, { l: 'Descuentos', v: r2(des), f: 'dinero' }, { l: 'Días con venta', v: dia.filter((d) => num(d.datos.total) > 0).length, f: 'num' },
+      { l: 'Efectivo (cortes)', v: r2(sum(cortes, (d) => num(d.datos.efectivo))), f: 'dinero' }, { l: 'Tarjetas (cortes)', v: r2(sum(cortes, (d) => num(d.datos.tarjetas))), f: 'dinero' }] }];
+    if (dia.length) bloques.push({ titulo: 'Ventas por día', tabla: { cols: ['Fecha', 'Tickets', 'Ticket promedio', 'Venta sin impuestos', 'Impuestos', 'Total', 'Descuentos', 'Efectivo', 'Tarjetas', 'Vales y otros'], fmts: ['txt', 'num', 'dinero', 'dinero', 'dinero', 'dinero', 'dinero', 'dinero', 'dinero', 'dinero'],
+      filas: dia.map((d) => [d.fecha, num(d.datos.numero_de_tickets), d.datos.ticket_promedio, r2(num(d.datos.total) - num(d.datos.impuestos)), d.datos.impuestos, d.datos.total, d.datos.descuentos, efe.has(d.fecha) ? r2(efe.get(d.fecha)) : null, tar.has(d.fecha) ? r2(tar.get(d.fecha)) : null, otr.has(d.fecha) ? r2(otr.get(d.fecha)) : null]) } });
+    // Validación de lo capturado a mano en LD-08 contra el POS
+    if (capturas) { // captura vigente por fecha y sucursal (la más reciente); si hay varias sucursales el mismo día, se suman
+      const ult = new Map(); vivos(capturas).slice().sort(reciente).forEach((r) => { if (r.fecha >= rango.desde && r.fecha <= rango.hasta) ult.set(r.fecha + '|' + (r.sucursal_id || ''), r); });
+      const cap = new Map(); ult.forEach((r) => { const o = cap.get(r.fecha) || {}; ['total_iva', 'venta_neta', 'cuentas', 'efectivo_pos'].forEach((k) => { const v = n(r.datos[k]); if (v !== null) o[k] = r2((o[k] || 0) + v); }); cap.set(r.fecha, o); });
+      const sr = new Map(dia.map((d) => [d.fecha, d.datos])); const fechas = Array.from(new Set(Array.from(cap.keys()).concat(Array.from(sr.keys())))).sort().reverse(); const TOL = 1;
+      const dif = (a, b) => (a === null || b === null ? null : r2(a - b));
+      const filasV = fechas.map((f) => { const s = sr.get(f), c = cap.get(f); const sTot = s ? num(s.total) : null, sNeta = s ? r2(num(s.total) - num(s.impuestos)) : null, sTk = s ? num(s.numero_de_tickets) : null, sEfe = efe.has(f) ? r2(efe.get(f)) : null;
+        const cTot = c ? n(c.total_iva) : null, cNeta = c ? n(c.venta_neta) : null, cTk = c ? n(c.cuentas) : null, cEfe = c ? n(c.efectivo_pos) : null; const notas = [];
+        if (!s) notas.push('Sin datos en Soft Restaurant'); else if (!c) notas.push('Sin captura en LD-08');
+        else { if (cTot !== null && Math.abs(cTot - sTot) > TOL) notas.push('Total distinto'); if (cNeta !== null && Math.abs(cNeta - sNeta) > TOL) notas.push(Math.abs(cNeta - sTot) <= TOL ? 'Venta neta capturada con impuestos' : 'Venta neta distinta');
+          if (cTk !== null && cTk !== sTk) notas.push('Cuentas distintas'); if (cEfe !== null && sEfe !== null && Math.abs(cEfe - sEfe) > TOL) notas.push('Efectivo distinto'); if (cEfe !== null && sEfe === null) notas.push('Sin cortes en el POS para comparar el efectivo'); if (!notas.length) notas.push('Coincide'); }
+        return [f, notas.join('; '), sTot, cTot, dif(cTot, sTot), sNeta, cNeta, dif(cNeta, sNeta), sTk, cTk, sEfe, cEfe, dif(cEfe, sEfe)]; });
+      if (filasV.length) bloques.push({ titulo: 'Validación de Ventas diarias (LD-08) contra Soft Restaurant', tabla: { cols: ['Fecha', 'Resultado', 'Total POS', 'Total capturado', 'Diferencia', 'Venta sin imp. POS', 'Venta neta capturada', 'Diferencia', 'Tickets POS', 'Cuentas capturadas', 'Efectivo POS', 'Efectivo capturado', 'Diferencia'],
+        fmts: ['txt', 'txt', 'dinero', 'dinero', 'dinero', 'dinero', 'dinero', 'dinero', 'num', 'num', 'dinero', 'dinero', 'dinero'], filas: filasV } }); }
+    const agrupa = (rep, campos) => { const m = new Map(); de(rep).forEach((d) => { const k = d.clave; const o = m.get(k) || { clave: k, d: d.datos, v: campos.map(() => 0) }; campos.forEach((c, i) => { o.v[i] += num(d.datos[c]); }); o.d = d.datos; m.set(k, o); }); return Array.from(m.values()); };
+    const horas = agrupa('horas', ['numero_de_tickets', 'total']).sort((a, b) => (a.clave < b.clave ? -1 : 1)); const totH = sum(horas, (o) => o.v[1]);
+    if (horas.length) bloques.push({ titulo: 'Ventas por hora (suma del periodo)', tabla: { cols: ['Hora', 'Tickets', 'Total', '% de la venta', 'Ticket promedio'], fmts: ['txt', 'num', 'dinero', 'pct', 'dinero'], filas: horas.map((o) => [o.clave, o.v[0], r2(o.v[1]), totH ? o.v[1] / totH : null, o.v[0] ? r2(o.v[1] / o.v[0]) : null]) } });
+    const prods = agrupa('productos', ['unidades_vendidas', 'total', 'descuentos']).sort((a, b) => b.v[1] - a.v[1]); const totP = sum(prods, (o) => o.v[1]);
+    if (prods.length) bloques.push({ titulo: 'Productos vendidos', tabla: { cols: ['Clave', 'Producto', 'Unidades', 'Total', '% de la venta', 'Precio promedio', 'Descuentos'], fmts: ['txt', 'txt', 'num2', 'dinero', 'pct', 'dinero', 'dinero'],
+      filas: prods.map((o) => [o.clave, o.d.descripcion || '', r2(o.v[0]), r2(o.v[1]), totP ? o.v[1] / totP : null, o.v[0] ? r2(o.v[1] / o.v[0]) : null, r2(o.v[2])]) } });
+    const grupos = agrupa('grupos', ['unidades_vendidas', 'total']).sort((a, b) => b.v[1] - a.v[1]); const totG = sum(grupos, (o) => o.v[1]);
+    if (grupos.length) bloques.push({ titulo: 'Ventas por grupo de productos', tabla: { cols: ['Clave', 'Grupo', 'Unidades', 'Total', '% de la venta'], fmts: ['txt', 'txt', 'num2', 'dinero', 'pct'], filas: grupos.map((o) => [o.clave, o.d.descripcion || '', r2(o.v[0]), r2(o.v[1]), totG ? o.v[1] / totG : null]) } });
+    const mes = agrupa('meseros', ['num_folios', 'total', 'propina', 'descuentos']).sort((a, b) => b.v[1] - a.v[1]);
+    if (mes.length) bloques.push({ titulo: 'Ventas por mesero', tabla: { cols: ['Clave', 'Nombre', 'Folios', 'Total', 'Propina', 'Descuentos'], fmts: ['txt', 'txt', 'num', 'dinero', 'dinero', 'dinero'], filas: mes.map((o) => [o.clave, o.d.nombre || '', o.v[0], r2(o.v[1]), r2(o.v[2]), r2(o.v[3])]) } });
+    const fh = (v) => (v ? String(v).replace('T', ' ') : 'Sin cerrar'); const orden = (a, b) => (String(a.datos.fecha_y_hora_de_apertura) < String(b.datos.fecha_y_hora_de_apertura) ? 1 : -1);
+    if (cortes.length) bloques.push({ titulo: 'Cortes de caja', tabla: { cols: ['Apertura', 'Cierre', 'Estación', 'Usuario', 'Total', 'Total sin IVA', 'IVA', 'Efectivo', 'Tarjetas', 'Vales', 'Otros', 'Propinas'], fmts: ['txt', 'txt', 'txt', 'txt', 'dinero', 'dinero', 'dinero', 'dinero', 'dinero', 'dinero', 'dinero', 'dinero'],
+      filas: cortes.slice().sort(orden).map((d) => { const c = d.datos; return [fh(c.fecha_y_hora_de_apertura).replace('Sin cerrar', ''), fh(c.fecha_y_hora_de_cierre), c.nombre_de_la_estacion || '', c.nombre_del_usuario || '', c.total, c.total_sin_iva, c.iva, c.efectivo, c.tarjetas, c.vales, c.otros, c.propinas]; }) } });
+    const turnos = de('turnos');
+    if (turnos.length) bloques.push({ titulo: 'Turnos · arqueo de efectivo', tabla: { cols: ['Apertura', 'Cierre', 'Dispositivo', 'Cajero', 'Efectivo inicial', 'Ventas en efectivo', 'Depósitos', 'Retiros', 'Efectivo esperado', 'Efectivo declarado', 'Diferencia'], fmts: ['txt', 'txt', 'txt', 'txt', 'dinero', 'dinero', 'dinero', 'dinero', 'dinero', 'dinero', 'dinero'],
+      filas: turnos.slice().sort(orden).map((d) => { const c = d.datos; return [fh(c.fecha_y_hora_de_apertura).replace('Sin cerrar', ''), fh(c.fecha_y_hora_de_cierre), c.nombre_del_dispositivo || '', c.cajero || '', c.efectivo_inicial, c.ventas_totales_en_efectivo, c.depositos, c.retiros, c.efectivo_esperado, c.efectivo_declarado, c.diferencia_de_efectivo]; }) } });
+    const porDia = (rep) => de(rep).slice().sort((a, b) => (a.fecha < b.fecha ? 1 : -1));
+    if (de('cortesias').length) bloques.push({ titulo: 'Cortesías por día', tabla: { cols: ['Fecha', 'Tickets', 'Valor de venta', 'Descuentos', 'Total'], fmts: ['txt', 'num', 'dinero', 'dinero', 'dinero'], filas: porDia('cortesias').map((d) => [d.fecha, d.datos.numero_de_tickets, d.datos.valor_venta, d.datos.descuentos, d.datos.total]) } });
+    if (de('descuentos').length) bloques.push({ titulo: 'Descuentos por día', tabla: { cols: ['Fecha', 'Tickets', 'Descuento a cuentas', 'Descuento a productos', 'Total de las cuentas'], fmts: ['txt', 'num', 'dinero', 'dinero', 'dinero'], filas: porDia('descuentos').map((d) => [d.fecha, d.datos.numero_de_tickets, d.datos.descuento_a_cuentas, d.datos.descuento_a_productos, d.datos.total]) } });
+    if (de('canc_productos').length) bloques.push({ titulo: 'Productos cancelados', tabla: { cols: ['Fecha de cancelación', 'Folio', 'Producto', 'Cantidad', 'Razón', 'Canceló', 'Autorizó'], fmts: ['txt', 'txt', 'txt', 'num2', 'txt', 'txt', 'txt'],
+      filas: porDia('canc_productos').map((d) => { const c = d.datos; return [fh(c.fecha_de_cancelacion), c.id_folio || '', c.producto || '', c.cantidad, c.razon_de_cancelacion || '', c.nombre_del_usuario_cancelo || '', c.nombre_del_usuario_autorizo || '']; }) } });
+    if (de('canc_cuentas').length) bloques.push({ titulo: 'Cuentas canceladas', tabla: { cols: ['Fecha de cancelación', 'Folio', 'Monto', 'Razón', 'Área', 'Canceló', 'Autorizó'], fmts: ['txt', 'txt', 'dinero', 'txt', 'txt', 'txt', 'txt'],
+      filas: porDia('canc_cuentas').map((d) => { const c = d.datos; return [fh(c.fecha_de_cancelacion), c.folio_cuenta || '', c.monto, c.razon_de_cancelacion || '', c.area_de_servicio || '', c.nombre_del_usuario_cancelo || '', c.nombre_del_usuario_autorizo || '']; }) } });
+    return { avisos, bloques };
+  }
+  // Valores de Soft Restaurant para prellenar la captura de Ventas diarias (LD-08) de un día. null si ese día no está importado.
+  function srParaCaptura(datos, fecha) {
+    const d = datos.filter((x) => x.reporte === 'ventas_dia' && x.fecha === fecha); if (!d.length) return null;
+    const num = (v) => (typeof v === 'number' && isFinite(v) ? v : 0); const cortes = datos.filter((x) => x.reporte === 'cortes' && x.fecha === fecha);
+    const total = sum(d, (x) => num(x.datos.total)), imp = sum(d, (x) => num(x.datos.impuestos));
+    return { venta_neta: r2(total - imp), cuentas: sum(d, (x) => num(x.datos.numero_de_tickets)), total_iva: r2(total), efectivo_pos: cortes.length ? r2(sum(cortes, (x) => num(x.datos.efectivo))) : null, cortes_abiertos: cortes.filter((x) => !x.datos.fecha_y_hora_de_cierre).length };
+  }
+
   const VISTAS = { v_inv_conciliacion: vistaInventario, v_pan_resumen: vistaPan, v_urgencia_compra: vistaUrgencia, v_fondo_saldo: vistaFondo, v_dimensionamiento: vistaDimensionamiento, v_ventas_resumen: vistaVentas,
     v_punto_equilibrio: vistaEquilibrio, v_efectivo_conciliacion: vistaEfectivo, v_f2_tablero: vistaF2, v_f3_modelo: vistaF3 };
-  const api = { motorCostos, modeloF3, VISTAS, ultimo, vivos };
+  const api = { motorCostos, modeloF3, VISTAS, ultimo, vivos, SR: vistaSR, srParaCaptura };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.LDCalc = api;
 })(typeof window !== 'undefined' ? window : globalThis);

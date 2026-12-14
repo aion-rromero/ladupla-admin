@@ -553,12 +553,12 @@
       N('pers_turno', 'Personas por turno en barra'), N('gatillo', 'Gatillo de tickets/día para abrir la siguiente sucursal'), M('costo_hora', 'Costo real por hora de un barista ($)'),
       D('apertura', 'Fecha de apertura (primer día operativo)')] });
   mod(Object.assign({ clave: 'ld08_ventas_diarias', libro: 'ld08', nombre: 'Ventas diarias', tipo: 'tabla', frecuencia: 'Semanal, con el reporte del POS',
-    ayuda: 'Un renglón por día, con los datos del reporte del POS. La "fecha" del registro es el día de venta.',
+    ayuda: 'Un renglón por día, con los datos del reporte del POS. La "fecha" del registro es el día de venta. "Venta neta" es sin impuestos; "Total con IVA" los incluye. Con "Traer de Soft Restaurant" se llenan los importes del día para validarlos antes de guardar.',
     campos: [M('venta_neta', 'Venta neta', { req: 1 }), N('cuentas', 'Cuentas (tickets)', { req: 1 }), M('total_iva', 'Total con IVA'), M('propina', 'Propina en POS'),
       M('efectivo_pos', 'Efectivo según el POS'), M('efectivo_manual', 'Efectivo según la hoja manual'),
       C('ticket', 'Ticket neto', (d) => (!n(d.cuentas) ? null : r2(n(d.venta_neta) / n(d.cuentas))), 'dinero'),
       C('dif_manual', 'Hoja manual − POS', (d) => (n(d.efectivo_manual) === null || n(d.efectivo_pos) === null ? null : r2(n(d.efectivo_manual) - n(d.efectivo_pos))), 'dinero'),
-      A('obs', 'Observación')] }, VTA));
+      A('obs', 'Observación')], traeSR: ['venta_neta', 'cuentas', 'total_iva', 'efectivo_pos'] }, VTA));
   mod(Object.assign({ clave: 'ld08_mezcla_mensual', libro: 'ld08', nombre: 'Mezcla mensual', tipo: 'tabla', frecuencia: 'Mensual',
     ayuda: 'Alimentos, bebidas, otros, cortesías y descuentos del mes (reporte del POS).',
     campos: [{ k: 'mes', l: 'Mes', t: 'mes', req: 1 }, M('alimentos', 'Alimentos'), M('bebidas', 'Bebidas'), M('otros', 'Otros'), M('cortesias', 'Cortesías'),
