@@ -101,8 +101,47 @@
     return { params, costos, filas: [] };
   }
 
+  // ---------------------------------------------------------------- fotografías de evidencia (almacenamiento privado)
+  // La foto se reduce en el navegador y se sube a evidencias/<módulo>/<usuario>/<id>.jpg. No se puede reemplazar ni borrar.
+  const RUTA_FOTO = /^[a-z0-9_]{2,40}\/[0-9a-f-]{36}\/[0-9a-f-]{36}\.jpg$/;
+  let moduloFoto = null;
+  async function reducirFoto(archivo) {
+    if (!/^image\//.test(archivo.type)) throw new Error('El archivo no es una imagen.');
+    if (archivo.size > 25 * 1024 * 1024) throw new Error('La imagen pesa más de 25 MB.');
+    let bmp; try { bmp = await createImageBitmap(archivo); } catch (e) { throw new Error('No fue posible leer la imagen. Usa JPG o PNG.'); }
+    const esc = Math.min(1, 1280 / Math.max(bmp.width, bmp.height)); const cv = document.createElement('canvas');
+    cv.width = Math.max(1, Math.round(bmp.width * esc)); cv.height = Math.max(1, Math.round(bmp.height * esc)); cv.getContext('2d').drawImage(bmp, 0, 0, cv.width, cv.height);
+    for (const q of [0.72, 0.55, 0.4]) { const b = await new Promise((res) => cv.toBlob(res, 'image/jpeg', q)); if (b && b.size <= 1000000) return b; }
+    throw new Error('No fue posible reducir la imagen a menos de 1 MB.');
+  }
+  function verFoto(ruta) {
+    if (!ruta || !RUTA_FOTO.test(ruta)) return h('span', {}, '—');
+    const img = h('img', { class: 'evidencia', alt: 'Fotografía de evidencia' }); const caja = h('div', { class: 'evidencia-caja' }, h('span', { class: 'small muted' }, 'Cargando foto…'));
+    db.storage.from('evidencias').download(ruta).then(({ data, error }) => {
+      if (error || !data) { caja.replaceChildren(h('span', { class: 'small muted' }, 'No fue posible mostrar la foto.')); return; }
+      img.src = URL.createObjectURL(data); caja.replaceChildren(img); });
+    return caja;
+  }
+  function campoFoto(c, valor, alCambiar) {
+    let ruta = valor && RUTA_FOTO.test(valor) ? valor : null, ocupado = false; const modulo = moduloFoto;
+    const archivo = h('input', { type: 'file', accept: 'image/*', capture: 'environment' }); const vista = h('div', {}); const estado = h('span', { class: 'small muted' });
+    const quitar = h('button', { class: 'btn sm', type: 'button', onclick: () => { ruta = null; archivo.value = ''; pintar(); alCambiar(); } }, 'Quitar foto');
+    const pintar = () => { vista.replaceChildren(ruta ? verFoto(ruta) : null); quitar.classList.toggle('hidden', !ruta); };
+    archivo.addEventListener('change', async () => { const f = archivo.files && archivo.files[0]; if (!f) return; ocupado = true; estado.textContent = 'Subiendo foto…';
+      try { const b = await reducirFoto(f); const nueva = modulo + '/' + sesion.user.id + '/' + crypto.randomUUID() + '.jpg';
+        const { error } = await db.storage.from('evidencias').upload(nueva, b, { contentType: 'image/jpeg', upsert: false }); if (error) throw error;
+        ruta = nueva; estado.textContent = 'Foto lista (' + Math.round(b.size / 1024) + ' KB).'; pintar(); alCambiar();
+      } catch (e) { estado.textContent = ''; archivo.value = ''; toast('Foto no guardada: ' + msgErr(e), 'bad'); }
+      ocupado = false; });
+    const el = h('div', { class: 'foto-campo' }, archivo, estado, vista, quitar); pintar();
+    el._leer = () => ruta; el.reportValidity = () => {};
+    el.checkValidity = () => { if (ocupado) { toast('Espera a que termine de subir la foto.', 'bad'); return false; } if (c.req && !ruta) { toast('Falta la fotografía: ' + c.l, 'bad'); return false; } return true; };
+    return el;
+  }
+
   // ---------------------------------------------------------------- campos de formulario
   function campoInput(c, valor, alCambiar) {
+    if (c.t === 'foto') return campoFoto(c, valor, alCambiar);
     const base = { id: 'f_' + c.k + '_' + Math.random().toString(36).slice(2, 7), required: !!c.req, oninput: alCambiar, onchange: alCambiar };
     let el;
     if (c.t === 'nota') el = h('textarea', Object.assign({ maxlength: 2000 }, base));
@@ -134,6 +173,7 @@
       if (c.t === 'seccion') { nodos.push(h('div', { class: 'seccion' }, c.l)); return; }
       if (c.t === 'lineas') { const L = editorLineas(c, datos[c.k] || [], refrescar, ctxCalc); lineas.set(c.k, L); nodos.push(L.nodo); return; }
       const el = campoInput(c, datos[c.k], refrescar); entradas.set(c.k, el);
+      if (c.t === 'foto') { nodos.push(h('div', { class: 'field wide' }, h('span', {}, c.l + (c.req ? ' *' : '')), el)); return; }
       nodos.push(h('label', { class: 'field' + (c.t === 'nota' ? ' wide' : '') }, c.l + (c.req ? ' *' : '') + (c.t === 'pct' ? ' (%)' : ''), el, el._dl || null));
     });
     const nodo = h('div', { class: 'form-grid' }, nodos, calcs.length && ctxCalc ? cajaCalc : null);
@@ -172,6 +212,7 @@
     if (c.t === 'calc') { const v = valorCalc(c, reg, ctx); return h('td', { class: (typeof v === 'number' ? 'num ' : '') + 'calc' + (typeof v === 'number' && v < 0 ? ' neg' : '') }, fmt(v, c.fmt)); }
     const v = (reg.datos || {})[c.k];
     if (c.t === 'lineas') return h('td', {}, (v || []).length + ' renglón(es)');
+    if (c.t === 'foto') return h('td', {}, v ? 'Con foto' : '—');
     if (c.t === 'dinero') return h('td', { class: 'num' }, fmt(n(v), 'dinero'));
     if (c.t === 'numero') return h('td', { class: 'num' }, fmt(n(v), 'num'));
     if (c.t === 'pct') return h('td', { class: 'num' }, fmt(n(v), 'pct'));
@@ -185,7 +226,7 @@
   }
 
   async function paginaModulo(m) {
-    const view = $('view'); const libro = LIBROS.find((l) => l.clave === m.libro);
+    const view = $('view'); const libro = LIBROS.find((l) => l.clave === m.libro); moduloFoto = m.clave;
     const unico = m.tipo === 'unico';
     const desde = h('input', { type: 'date', value: masDias(hoy(), -31) }), hasta = h('input', { type: 'date', value: hoy() });
     const fEstado = h('select', {}, [['', 'Todos'], ['capturado', 'Por revisar'], ['revisado', 'Revisados'], ['anulado', 'Anulados']].map(([v, l]) => h('option', { value: v }, l)));
@@ -221,11 +262,11 @@
       const v = visibles();
       if (!v.length) { cuerpo.replaceChildren(h('div', { class: 'card muted' }, filas.length ? 'No hay registros con ese filtro.' : 'Aún no hay registros en este formato para el periodo seleccionado.')); return; }
       const esChk = m.tipo === 'checklist';
-      const cab = ['Fecha'].concat(camposTabla.map((c) => c.l), esChk ? ['OK', 'Fallas'] : [], calcRev.map((c) => c.l), ['Estado', 'Capturó']);
+      const cab = ['Fecha'].concat(m.horaCaptura ? ['Hora de captura'] : [], camposTabla.map((c) => c.l), esChk ? ['OK', 'Fallas'] : [], calcRev.map((c) => c.l), ['Estado', 'Capturó']);
       cuerpo.replaceChildren(h('div', { class: 'card' }, h('div', { class: 'table-wrap' }, h('table', {},
         h('thead', {}, h('tr', {}, cab.map((t) => h('th', {}, t)))),
         h('tbody', {}, v.map((r) => h('tr', { class: 'click' + (r.estado === 'anulado' ? ' anulado' : ''), tabindex: 0, onclick: () => detalle(r), onkeydown: (e) => { if (e.key === 'Enter') detalle(r); } },
-          h('td', { class: 'nowrap' }, fFecha(r.fecha)), camposTabla.map((c) => celda(c, r, ctx)),
+          h('td', { class: 'nowrap' }, fFecha(r.fecha)), m.horaCaptura ? h('td', { class: 'nowrap' }, new Date(r.creado_en).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })) : null, camposTabla.map((c) => celda(c, r, ctx)),
           esChk ? [h('td', { class: 'num' }, Object.values(r.datos.items || {}).filter((x) => x.e === 'OK').length), h('td', { class: 'num' + (Object.values(r.datos.items || {}).some((x) => x.e === 'Falla') ? ' neg' : '') }, Object.values(r.datos.items || {}).filter((x) => x.e === 'Falla').length)] : null,
           calcRev.map((c) => (c.t === 'calc' ? celda(c, r, ctx) : celda(c, { datos: r.revision || {} }, ctx))),
           h('td', {}, badgeEstado(r)), h('td', { class: 'txt' }, nombreDe(r.creado_por))))))),
@@ -248,6 +289,7 @@
         else if (cm.t === 'lineas') v = (src[cm.k] || []).map((ln) => cm.sub.map((s) => s.l + ': ' + (ln[s.k] === undefined ? '—' : ln[s.k])).join(' · ')).join('\n') || '—';
         else if (cm.t === 'dinero') v = fmt(n(src[cm.k]), 'dinero'); else if (cm.t === 'pct') v = fmt(n(src[cm.k]), 'pct'); else if (cm.t === 'fecha') v = src[cm.k] ? fFecha(src[cm.k]) : '—';
         else v = src[cm.k] === undefined || src[cm.k] === null ? '—' : String(src[cm.k]);
+        if (cm.t === 'foto') v = verFoto(src[cm.k]);
         return [h('dt', {}, cm.l), h('dd', {}, v)];
       }));
     }
@@ -269,24 +311,33 @@
       if (r.estado !== 'anulado' && puede(m.clave, 'anular')) acciones.push(h('button', { class: 'btn danger', type: 'button', onclick: () => { d.close(); anular(r); } }, 'Anular'));
       d = dialogo(m.nombre, cuerpoD, acciones);
     }
-    function editar(r) {
-      const base = r ? r.datos : (unico && filas.find((x) => x.estado !== 'anulado') ? filas.find((x) => x.estado !== 'anulado').datos : {});
-      const fecha = h('input', { type: 'date', value: r ? r.fecha : hoy(), required: true, max: masDias(hoy(), 1) });
+    // previo: fecha, sucursal y campos que se repiten al capturar varios renglones seguidos sin cerrar el formulario.
+    function editar(r, previo) {
+      const base = r ? r.datos : previo ? previo.datos : (unico && filas.find((x) => x.estado !== 'anulado') ? filas.find((x) => x.estado !== 'anulado').datos : {});
+      const fecha = h('input', { type: 'date', value: r ? r.fecha : previo ? previo.fecha : hoy(), required: true, max: masDias(hoy(), 1) });
       const suc = sucursales.length ? h('select', {}, h('option', { value: '' }, '—'), sucursales.map((s) => h('option', { value: s.id }, s.nombre))) : null;
-      if (suc) suc.value = (r ? r.sucursal_id : perfil.sucursal_id) || '';
+      if (suc) suc.value = (r ? r.sucursal_id : previo ? previo.suc : perfil.sucursal_id) || '';
       const ctxCalc = (c, d) => c.calc(d, ctx, {}, { fecha: fecha.value, datos: d }); ctxCalc.ctx = ctx;
       const f = formulario(m.campos, base, ctxCalc); const chk = m.tipo === 'checklist' ? editorChecklist(m, base) : null;
       const btn = h('button', { class: 'btn primary', type: 'submit' }, r ? 'Guardar corrección' : 'Guardar');
-      const form = h('form', { class: 'stack', onsubmit: async (e) => { e.preventDefault(); if (!f.validar() || (chk && !chk.validar())) return;
-        const datos = f.leer(); if (chk) datos.items = chk.leer(); btn.disabled = true;
+      const varios = !r && m.tipo === 'tabla'; let seguir = false;
+      const btnMas = varios ? h('button', { class: 'btn', type: 'button', onclick: () => { seguir = true; form.requestSubmit(); } }, 'Guardar y agregar otro') : null;
+      const form = h('form', { class: 'stack', onsubmit: async (e) => { e.preventDefault(); const otro = seguir; seguir = false; if (!f.validar() || (chk && !chk.validar())) return;
+        const datos = f.leer(); if (chk) datos.items = chk.leer();
+        const aviso = m.valida ? m.valida(datos, r ? r.datos : null) : null; if (aviso) { toast(aviso, 'bad'); return; }
+        btn.disabled = true; if (btnMas) btnMas.disabled = true;
         try {
           if (r) await run(db.rpc('registro_actualizar', { p_id: r.id, p_datos: datos, p_fecha: fecha.value, p_sucursal: (suc && suc.value) || null }), 'Corrección guardada');
           else await run(db.from('registros').insert({ modulo: m.clave, fecha: fecha.value, sucursal_id: (suc && suc.value) || null, datos }), unico ? 'Valores actualizados' : 'Registro guardado');
-          d.close(); cargar(); refrescarPendientes();
-        } catch (err) { btn.disabled = false; } } },
+          d.close(); await cargar(); refrescarPendientes();
+          if (otro) { const rep = {}; (m.repite || []).forEach((k) => { if (datos[k] !== undefined) rep[k] = datos[k]; });
+            editar(null, { fecha: fecha.value, suc: suc ? suc.value : '', datos: rep, n: ((previo && previo.n) || 0) + 1 }); }
+        } catch (err) { btn.disabled = false; if (btnMas) btnMas.disabled = false; } } },
+        previo && previo.n ? h('div', { class: 'notice' }, previo.n + ' registro(s) guardado(s) en esta captura. Continúa con el siguiente o cierra la ventana.') : null,
         h('div', { class: 'form-grid' }, h('label', { class: 'field' }, unico ? 'Vigente a partir de *' : 'Fecha *', fecha), suc ? h('label', { class: 'field' }, 'Sucursal', suc) : null),
-        f.nodo, chk ? chk.nodo : null, h('div', { class: 'row' }, h('span', { class: 'grow small muted' }, '* obligatorio · Quedará a tu nombre y pasará a revisión de: ' + rolesTxt(m.rev)), btn));
+        f.nodo, chk ? chk.nodo : null, h('div', { class: 'row' }, h('span', { class: 'grow small muted' }, '* obligatorio · Quedará a tu nombre y pasará a revisión de: ' + rolesTxt(m.rev)), btnMas, btn));
       const d = dialogo((r ? 'Corregir · ' : unico ? 'Actualizar · ' : 'Nuevo · ') + m.nombre, form);
+      if (previo) { const primero = f.nodo.querySelector('input:not([type=file]), select, textarea'); if (primero) primero.focus(); }
     }
     function revisar(r) {
       const ctxCalc = (c, rv) => c.calc(r.datos || {}, ctx, rv, r); ctxCalc.ctx = ctx;
@@ -330,7 +381,7 @@
       h('div', { class: 'grow' }, h('div', { class: 'small muted' }, libro.nombre + ' · vista calculada'), h('h1', {}, v.nombre)),
       h('button', { class: 'btn', type: 'button', onclick: () => window.print() }, 'Imprimir / PDF')), h('p', { class: 'muted' }, 'Calculando…'));
     const src = {}; for (const k of v.fuentes) { filasCache.delete(k); src[k] = await leerTodo(k); }
-    const extra = {};
+    const extra = { sucursales: new Map(sucursales.map((x) => [x.id, x.nombre])) };
     if (v.clave === 'v_inv_conciliacion' && puede('f2_insumos', 'ver')) { const precios = new Map();
       window.LDCalc.vivos(await leerTodo('f2_insumos')).slice().reverse().forEach((r) => precios.set(String(r.datos.insumo || '').trim().toLowerCase(), n(r.datos.precio)));
       extra.costos = { insumosCompra: precios }; }
@@ -362,10 +413,17 @@
   }
   async function paginaRevision() {
     await refrescarPendientes(); const view = $('view'); const lista = MODULOS.filter((m) => pendientes.get(m.clave));
+    // Lo que el propio usuario capturó y sigue sin revisar: no puede revisarlo él (segregación), así que se le dice quién lo revisa.
+    const { data: propios } = await db.from('registros').select('modulo').eq('estado', 'capturado').eq('creado_por', sesion.user.id).limit(5000);
+    const espera = new Map(); (propios || []).forEach((r) => espera.set(r.modulo, (espera.get(r.modulo) || 0) + 1)); const mias = MODULOS.filter((m) => espera.get(m.clave));
     view.replaceChildren(h('div', { class: 'page-head' }, h('button', { class: 'btn sm menu-btn', type: 'button', onclick: () => $('sidebar').classList.toggle('open') }, '☰'),
         h('div', { class: 'grow' }, h('h1', {}, 'Pendientes de revisión'), h('p', { class: 'muted' }, 'Registros capturados por otras personas que te corresponde revisar.'))),
       lista.length ? h('div', { class: 'card' }, h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Libro', 'Formato', 'Por revisar'].map((t) => h('th', {}, t)))),
-        h('tbody', {}, lista.map((m) => h('tr', { class: 'click', onclick: () => { location.hash = '#/m/' + m.clave; } }, h('td', {}, LIBROS.find((l) => l.clave === m.libro).nombre), h('td', {}, m.nombre), h('td', { class: 'num' }, pendientes.get(m.clave)))))))) : h('div', { class: 'card muted' }, 'No tienes registros pendientes de revisar.'));
+        h('tbody', {}, lista.map((m) => h('tr', { class: 'click', onclick: () => { location.hash = '#/m/' + m.clave; } }, h('td', {}, LIBROS.find((l) => l.clave === m.libro).nombre), h('td', {}, m.nombre), h('td', { class: 'num' }, pendientes.get(m.clave)))))))) : h('div', { class: 'card muted' }, 'No tienes registros pendientes de revisar.'),
+      mias.length ? h('div', { class: 'card stack' }, h('h2', {}, 'Tus capturas en espera de revisión'),
+        h('p', { class: 'small muted' }, 'Estos registros los capturaste tú. Por segregación de funciones no puedes revisarlos, aunque tu puesto tenga permiso de revisión en el formato: los debe revisar otra persona con el puesto indicado.'),
+        h('div', { class: 'table-wrap' }, h('table', {}, h('thead', {}, h('tr', {}, ['Libro', 'Formato', 'En espera', 'Lo revisa'].map((t) => h('th', {}, t)))),
+          h('tbody', {}, mias.map((m) => h('tr', { class: 'click', onclick: () => { location.hash = '#/m/' + m.clave; } }, h('td', {}, LIBROS.find((l) => l.clave === m.libro).nombre), h('td', {}, m.nombre), h('td', { class: 'num' }, espera.get(m.clave)), h('td', {}, rolesTxt(m.rev)))))))) : null);
   }
 
   // ---------------------------------------------------------------- administración: usuarios, permisos, sucursales, auditoría

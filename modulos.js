@@ -30,6 +30,7 @@
   const R = (k, l, m, etq, x) => Object.assign({ k, l, t: 'ref', ref: { m, etq } }, x || {});
   const C = (k, l, calc, fmt) => ({ k, l, t: 'calc', calc, fmt: fmt || 'num' });
   const L = (k, l, sub, x) => Object.assign({ k, l, t: 'lineas', sub }, x || {});
+  const F = f('foto'); // fotografía de evidencia: se guarda en el almacenamiento privado y aquí solo su ruta
 
   const n = (v) => (v === '' || v === null || v === undefined || isNaN(Number(v)) ? null : Number(v));
   const r2 = (v) => (v === null ? null : Math.round(v * 100) / 100);
@@ -122,21 +123,48 @@
       N('temp', 'Temp. °C (refrigerado)'), S('estado', 'Estado', ['Conforme', 'Dañado', 'Incompleto', 'Rechazado']),
       T('entrego', 'Entregó'), A('obs', 'Observación')] });
 
-  mod({ clave: 'ld01_pan_diario', libro: 'ld01', nombre: 'Control diario de pan', tipo: 'tabla', frecuencia: 'Cierre de cada día',
-    ayuda: 'Pedido – venta – merma por producto de panadería.',
-    cap: [BA, LB], rev: [JO], ver: [EC, AD, CA],
-    campos: [PRODUCTO('producto', 'Producto de panadería', { req: 1 }), N('pedido', 'Pedido (pzas)', { req: 1 }), N('vendido', 'Vendido (pzas)', { req: 1 }),
-      N('merma', 'Merma (pzas)'),
+  // Dos momentos de captura para no registrar dos veces: "Ingreso" al recibir y "Cierre de turno" al terminar cada turno.
+  // Los registros anteriores a este cambio (sin tipo, con pedido y vendido juntos) siguen siendo válidos y suman igual en el resumen.
+  mod({ clave: 'ld01_pan_diario', libro: 'ld01', nombre: 'Control diario de pan', tipo: 'tabla', frecuencia: 'Al recibir el pan y al cierre de cada turno',
+    ayuda: 'Dos momentos. INGRESO: al recibir el pan, solo las piezas que llegaron. CIERRE DE TURNO: al terminar cada turno, lo vendido y la merma de ese turno. No repitas el ingreso en el turno siguiente: el sobrante del día se calcula solo en "Control diario de pan · resumen del día".',
+    cap: [BA, LB], rev: [JO], ver: [EC, AD, CA], horaCaptura: true, repite: ['tipo', 'turno'],
+    campos: [S('tipo', 'Tipo de registro', ['Ingreso', 'Cierre de turno'], { req: 1 }), TURNO, PRODUCTO('producto', 'Producto de panadería', { req: 1 }),
+      N('pedido', 'Ingreso (pzas recibidas)'), N('vendido', 'Vendido (pzas)'), N('merma', 'Merma (pzas)'),
       C('sobrante', 'Sobrante', (d) => (n(d.pedido) === null || n(d.vendido) === null ? null : n(d.pedido) - n(d.vendido) - (n(d.merma) || 0))),
       C('pct_merma', '% merma', (d) => (!n(d.pedido) ? null : (n(d.merma) || 0) / n(d.pedido)), 'pct'),
-      T('causa', 'Causa de merma'), A('obs', 'Observación')] });
+      T('causa', 'Causa de merma'), A('obs', 'Observación')],
+    valida: (d, previo) => {
+      if (previo && !previo.tipo) return null; // corrección de un registro anterior al cambio
+      if (d.tipo === 'Ingreso') {
+        if (n(d.pedido) === null) return 'En un ingreso captura las piezas recibidas.';
+        if (n(d.vendido) !== null || n(d.merma) !== null) return 'En un ingreso deja vacíos "Vendido" y "Merma": se capturan en el cierre de turno.';
+      } else {
+        if (n(d.pedido) !== null) return 'Las piezas recibidas se capturan como "Ingreso", no en el cierre de turno.';
+        if (n(d.vendido) === null) return 'En el cierre de turno captura las piezas vendidas (0 si no hubo venta).';
+        if (!d.turno) return 'Indica el turno que estás cerrando.';
+      }
+      return null;
+    } });
 
   mod({ clave: 'ld01_merma', libro: 'ld01', nombre: 'Merma general', tipo: 'tabla', frecuencia: 'En el momento',
     ayuda: 'Todo lo que se tira, se regala o se descompone. La revisión del Jefe de Operaciones equivale a la autorización.',
     cap: [BA, LB, CA], rev: [JO], ver: [AD, AC, EC],
     campos: [TURNO, INSUMO({ l: 'Insumo / producto', req: 1 }), N('cantidad', 'Cantidad', { req: 1 }), T('unidad', 'Unidad'),
       S('causa', 'Causa', ['Caducidad', 'Daño', 'Error de preparación', 'Devolución de cliente', 'Cortesía', 'Otro'], { req: 1 }),
-      M('costo', 'Costo estimado'), A('obs', 'Observación')] });
+      M('costo', 'Costo estimado'), F('foto', 'Fotografía de evidencia'), A('obs', 'Observación')] });
+
+  mod({ clave: 'ld01_min_max', libro: 'ld01', nombre: 'Mínimos y máximos de inventario', tipo: 'tabla', frecuencia: 'Se define por insumo; revisión mensual',
+    ayuda: 'Existencia mínima, punto de reorden y máximo por insumo y ubicación. Para cambiar un valor, captura un registro nuevo: manda el más reciente. La comparación contra la existencia se ve en "Urgencia de compra".',
+    cap: [JO, CA], rev: [AD, DG], ver: [LB, BA, EC, AC],
+    campos: [S('ubicacion', 'Ubicación', ['Cafetería', 'CEDIS Praderas', 'Cocina Praderas', 'Oficina / bodega'], { req: 1 }), INSUMO({ req: 1 }), T('unidad', 'Unidad de compra'),
+      N('minimo', 'Mínimo', { req: 1 }), N('reorden', 'Punto de reorden'), N('maximo', 'Máximo', { req: 1 }), A('obs', 'Observación (cómo se calculó)')],
+    valida: (d) => {
+      const mi = n(d.minimo), ro = n(d.reorden), ma = n(d.maximo);
+      if (mi < 0 || ma < 0 || (ro !== null && ro < 0)) return 'Los valores no pueden ser negativos.';
+      if (ma < mi) return 'El máximo no puede ser menor que el mínimo.';
+      if (ro !== null && (ro < mi || ro > ma)) return 'El punto de reorden debe estar entre el mínimo y el máximo.';
+      return null;
+    } });
 
   mod({ clave: 'ld01_fondo_efectivo', libro: 'ld01', nombre: 'Fondo de compras en efectivo', tipo: 'tabla', frecuencia: 'Cada compra',
     ayuda: 'Toda compra en efectivo exige comprobante. Arriba del tope requiere autorización previa. Quien compra no revisa su propio movimiento.',
@@ -580,7 +608,7 @@
     ayuda: 'Receta con sus componentes. El costo se calcula con el costo vigente de cada insumo; un aderezo o sub-receta entra por su costo por porción.',
     cap: [EC, AD], rev: [DG, AD, JO], ver: COSTO_VER.concat([CA]),
     campos: [T('receta_id', 'ID de receta', { req: 1 }), T('receta', 'Receta', { req: 1 }), S('tipo', 'Tipo', ['Producto', 'Aderezo / sub-receta'], { req: 1 }),
-      N('rendimiento', 'Rendimiento (porciones)'), P('merma', 'Merma %'), M('precio_sugerido', 'Precio de venta sugerido'),
+      N('rendimiento', 'Rendimiento (porciones)'), P('merma', 'Merma %'), M('precio_sugerido', 'Precio de venta sugerido'), F('foto', 'Foto de la presentación'),
       L('componentes', 'Componentes', [S('tipo', 'Tipo', ['Insumo', 'Sub-receta']), T('componente', 'Componente (nombre exacto del insumo o ID de sub-receta)'), N('cantidad', 'Cantidad'), T('unidad', 'Unidad')],
         { calcLinea: { l: 'Costo línea', fmt: 'dinero', fn: (ln, d, c) => c.costos ? c.costos.linea(ln) : null } }),
       C('costo_materia', 'Costo materia', (d, c) => (c.costos ? c.costos.receta(d).materia : null), 'dinero'),
@@ -650,6 +678,8 @@
   // ---- Vistas calculadas (solo lectura). ver: roles con acceso; fuentes: módulos que leen. ----
   const VISTAS = [
     { clave: 'v_inv_conciliacion', libro: 'ld01', nombre: 'Inventario general · conciliación', fuentes: ['ld01_inv_conteos', 'ld01_parametros'], ver: [SA, DG, AD, JO, CA, AC] },
+    { clave: 'v_pan_resumen', libro: 'ld01', nombre: 'Control diario de pan · resumen del día', fuentes: ['ld01_pan_diario', 'ld01_parametros'], ver: [SA, DG, AD, JO, LB, BA, EC, CA] },
+    { clave: 'v_urgencia_compra', libro: 'ld01', nombre: 'Urgencia de compra (mínimos y máximos)', fuentes: ['ld01_min_max', 'ld01_inv_conteos'], ver: [SA, DG, AD, JO, CA, LB, AC] },
     { clave: 'v_fondo_saldo', libro: 'ld01', nombre: 'Fondo de efectivo · saldo', fuentes: ['ld01_fondo_efectivo'], ver: [SA, DG, AD, AC, JO, CA] },
     { clave: 'v_dimensionamiento', libro: 'ld06', nombre: 'Dimensionamiento de barra', fuentes: ['ld06_parametros'], ver: [SA, DG, RH, JO, AD] },
     { clave: 'v_ventas_resumen', libro: 'ld08', nombre: 'Resumen mensual, patrón y tendencia', fuentes: ['ld08_ventas_diarias', 'ld08_mezcla_mensual'], ver: [SA, DG, AD, JO, AC] },

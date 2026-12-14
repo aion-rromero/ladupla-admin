@@ -326,7 +326,59 @@
         ['Brecha (requeridos − pagados)', br, 'Positivo = falta cobertura'], ['Equivalente en baristas adicionales', n(p.dias_pago) ? br / n(p.dias_pago) : null, 'brecha ÷ días pagados']] } }] };
   }
 
-  const VISTAS = { v_inv_conciliacion: vistaInventario, v_fondo_saldo: vistaFondo, v_dimensionamiento: vistaDimensionamiento, v_ventas_resumen: vistaVentas,
+  // Resumen del pan por día y producto: suma ingresos, ventas y merma de todos los registros (ingreso + cierres de turno).
+  function vistaPan(src, extra) {
+    const filas = vivos(src.ld01_pan_diario);
+    if (!filas.length) return { avisos: ['Aún no hay registros en "Control diario de pan".'], bloques: [] };
+    const suc = (id) => (extra && extra.sucursales && extra.sucursales.get(id)) || '';
+    const meta = n(ultimo(src.ld01_parametros).meta_merma_pan);
+    const g = new Map();
+    filas.forEach((r) => { const d = r.datos; const k = [r.fecha, r.sucursal_id || '', norm(d.producto)].join('|');
+      const x = g.get(k) || { fecha: r.fecha, suc: suc(r.sucursal_id), producto: d.producto, ing: 0, ven: 0, mer: 0, nIng: 0, nCie: 0, turnos: new Set(), dup: false };
+      const ing = n(d.pedido), ven = n(d.vendido), mer = n(d.merma);
+      if (ing !== null) { x.ing += ing; x.nIng++; }
+      if (ven !== null || mer !== null) { x.ven += ven || 0; x.mer += mer || 0; x.nCie++; if (d.turno) { if (x.turnos.has(d.turno)) x.dup = true; x.turnos.add(d.turno); } }
+      g.set(k, x); });
+    const lista = Array.from(g.values()).sort((a, b) => (a.fecha === b.fecha ? (norm(a.producto) < norm(b.producto) ? -1 : 1) : (a.fecha < b.fecha ? 1 : -1)));
+    const dias = Array.from(new Set(lista.map((x) => x.fecha))).slice(0, 31); const visibles = lista.filter((x) => dias.includes(x.fecha));
+    const out = visibles.map((x) => { const sob = x.ing - x.ven - x.mer;
+      const est = !x.nIng ? 'Falta el ingreso' : !x.nCie ? 'Falta el cierre de turno' : sob < 0 ? 'Revisar: vendido + merma supera el ingreso' : x.dup ? 'Revisar: dos cierres del mismo turno' : x.nIng > 1 ? 'Revisar: más de un ingreso' : 'Completo';
+      return [x.fecha, x.suc, x.producto, x.nIng ? x.ing : null, x.nCie ? x.ven : null, x.nCie ? x.mer : null, x.nIng && x.nCie ? sob : null, x.ing ? x.mer / x.ing : null, Array.from(x.turnos).sort().join(', '), est]; });
+    const porDia = dias.map((f) => { const xs = visibles.filter((x) => x.fecha === f); const ing = sum(xs, (x) => x.ing), ven = sum(xs, (x) => x.ven), mer = sum(xs, (x) => x.mer);
+      return [f, ing, ven, mer, ing - ven - mer, ing ? mer / ing : null, meta === null ? '' : (mer > meta ? 'Sobre la meta' : 'Dentro de la meta')]; });
+    const avisos = ['El sobrante se calcula con todos los registros del día: ingreso menos lo vendido y la merma de cada cierre de turno. Se muestran los últimos ' + dias.length + ' día(s) con registros.'];
+    if (meta === null) avisos.push('Define la meta de merma de pan por día en Parámetros de LD-01 para compararla aquí.');
+    const pend = out.filter((f) => f[9] !== 'Completo').length;
+    return { avisos, bloques: [
+      { titulo: 'Último día registrado · ' + dias[0], kpis: [{ l: 'Piezas recibidas', v: porDia[0][1], f: 'num' }, { l: 'Piezas vendidas', v: porDia[0][2], f: 'num' }, { l: 'Merma (pzas)', v: porDia[0][3], f: 'num' }, { l: 'Sobrante (pzas)', v: porDia[0][4], f: 'num' }, { l: 'Productos por revisar o completar', v: pend, f: 'num' }] },
+      { titulo: 'Resumen por día', tabla: { cols: ['Fecha', 'Recibido', 'Vendido', 'Merma', 'Sobrante', '% merma', 'Meta de merma'], fmts: ['txt', 'num', 'num', 'num', 'num', 'pct', 'txt'], filas: porDia } },
+      { titulo: 'Detalle por producto', tabla: { cols: ['Fecha', 'Sucursal', 'Producto', 'Recibido', 'Vendido', 'Merma', 'Sobrante', '% merma', 'Turnos cerrados', 'Estado'], fmts: ['txt', 'txt', 'txt', 'num', 'num', 'num', 'num', 'pct', 'txt', 'txt'], filas: out } }] };
+  }
+
+  // Urgencia de compra: última existencia contada de cada insumo contra su mínimo, punto de reorden y máximo.
+  function vistaUrgencia(src) {
+    const reglas = new Map();
+    vivos(src.ld01_min_max).slice().sort(reciente).forEach((r) => reglas.set([r.datos.ubicacion, norm(r.datos.insumo)].join('|'), r.datos)); // manda el registro más reciente
+    if (!reglas.size) return { avisos: ['Aún no hay mínimos y máximos capturados. Defínelos en "Mínimos y máximos de inventario".'], bloques: [] };
+    const g = new Map(); // conteos agrupados por fecha + ubicación + insumo
+    vivos(src.ld01_inv_conteos).forEach((r) => { const d = r.datos; const k = [d.ubicacion, norm(d.insumo)].join('|'); const x = g.get(k) || new Map();
+      const c = x.get(r.fecha) || {}; c[String(d.conteo || '').charAt(0)] = n(d.cantidad); x.set(r.fecha, c); g.set(k, x); });
+    const has = (v) => v !== null && v !== undefined;
+    const existencia = (k) => { const x = g.get(k); if (!x) return null; const f = Array.from(x.keys()).sort().pop(); const c = x.get(f);
+      const fin = has(c['3']) ? c['3'] : has(c['1']) && has(c['2']) ? r2((c['1'] + c['2']) / 2) : has(c['1']) ? c['1'] : has(c['2']) ? c['2'] : null; return fin === null ? null : { fecha: f, cant: fin }; };
+    const ORD = { 'Urgente: en o bajo el mínimo': 0, 'Reordenar': 1, 'Sin conteo': 2, 'Sobre el máximo': 3, 'Suficiente': 4 };
+    const out = Array.from(reglas.entries()).map(([k, d]) => { const e = existencia(k); const mi = n(d.minimo), ma = n(d.maximo), ro = n(d.reorden) === null ? mi : n(d.reorden);
+      const est = !e ? 'Sin conteo' : e.cant <= mi ? 'Urgente: en o bajo el mínimo' : e.cant <= ro ? 'Reordenar' : e.cant > ma ? 'Sobre el máximo' : 'Suficiente';
+      const sug = e && e.cant <= ro && ma !== null ? r2(Math.max(ma - e.cant, 0)) : null;
+      return [est, d.ubicacion, d.insumo, d.unidad || '', e ? e.cant : null, e ? e.fecha : '', mi, n(d.reorden), ma, sug]; })
+      .sort((a, b) => (ORD[a[0]] - ORD[b[0]]) || (norm(a[2]) < norm(b[2]) ? -1 : 1));
+    const cuenta = (t) => out.filter((f) => f[0] === t).length;
+    return { avisos: ['La existencia es la del último conteo físico de cada insumo (la plataforma no descuenta inventario por venta). Entre conteos, la urgencia real puede ser mayor: revisa la fecha del conteo.'],
+      bloques: [{ titulo: 'Resumen', kpis: [{ l: 'Urgentes (en o bajo el mínimo)', v: cuenta('Urgente: en o bajo el mínimo'), f: 'num' }, { l: 'Por reordenar', v: cuenta('Reordenar'), f: 'num' }, { l: 'Sin conteo', v: cuenta('Sin conteo'), f: 'num' }, { l: 'Sobre el máximo', v: cuenta('Sobre el máximo'), f: 'num' }, { l: 'Insumos con mínimo y máximo', v: out.length, f: 'num' }] },
+        { titulo: 'Insumos por urgencia', tabla: { cols: ['Estado', 'Ubicación', 'Insumo', 'Unidad', 'Existencia', 'Fecha del conteo', 'Mínimo', 'Punto de reorden', 'Máximo', 'Compra sugerida'], fmts: ['txt', 'txt', 'txt', 'txt', 'num2', 'txt', 'num2', 'num2', 'num2', 'num2'], filas: out } }] };
+  }
+
+  const VISTAS = { v_inv_conciliacion: vistaInventario, v_pan_resumen: vistaPan, v_urgencia_compra: vistaUrgencia, v_fondo_saldo: vistaFondo, v_dimensionamiento: vistaDimensionamiento, v_ventas_resumen: vistaVentas,
     v_punto_equilibrio: vistaEquilibrio, v_efectivo_conciliacion: vistaEfectivo, v_f2_tablero: vistaF2, v_f3_modelo: vistaF3 };
   const api = { motorCostos, modeloF3, VISTAS, ultimo, vivos };
   if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.LDCalc = api;
