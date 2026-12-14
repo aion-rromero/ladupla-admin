@@ -369,6 +369,30 @@
   }
 
   // ---------------------------------------------------------------- vistas calculadas
+  // Gráficas: una sola serie por gráfica (un tono). La tabla de cada bloque es la vista en datos; al pasar el cursor se ve el valor exacto.
+  const NS = 'http://www.w3.org/2000/svg';
+  function sv(tag, attrs, ...kids) { const e = document.createElementNS(NS, tag); Object.keys(attrs || {}).forEach((k) => e.setAttribute(k, attrs[k])); kids.forEach((k) => { if (k !== null && k !== undefined) e.append(k); }); return e; }
+  const corto = (v) => (Math.abs(v) >= 1e6 ? '$' + +(v / 1e6).toFixed(1) + ' M' : Math.abs(v) >= 1000 ? '$' + +(v / 1000).toFixed(1) + ' mil' : '$' + +v.toFixed(0));
+  const etq = (t) => (/^\d{4}-\d{2}-\d{2}$/.test(t) ? t.slice(8) + '/' + t.slice(5, 7) : String(t));
+  function pasoEje(max) { const b = Math.pow(10, Math.floor(Math.log10(max / 4))); const m = [1, 2, 2.5, 5, 10].find((x) => max / (x * b) <= 4.5) || 10; return m * b; }
+  function grafica(g) {
+    const vals = g.valores.map((v) => (typeof v === 'number' && isFinite(v) && v > 0 ? v : 0)); const max = Math.max(...vals, 0); if (!vals.length || max <= 0) return null;
+    if (g.tipo === 'barra') return h('div', { class: 'viz', role: 'img', 'aria-label': g.nombre }, h('div', { class: 'viz-nombre' }, g.nombre),
+      h('div', { class: 'viz-barras' }, g.etiquetas.map((t, i) => { const b = h('i', {}); b.style.width = Math.max(vals[i] / max * 100, 0.5) + '%';
+        return h('div', { class: 'viz-fila', title: t + ': ' + fmt(g.valores[i], g.fmt) }, h('span', { class: 'viz-et' }, String(t)), h('span', { class: 'viz-pista' }, b), h('span', { class: 'viz-val' }, fmt(g.valores[i], g.fmt))); })));
+    const n = vals.length, W = Math.max(640, Math.min(n * 16 + 70, 1600)), H = 230, L = 58, R = 8, T = 12, B = 26, aw = W - L - R, ah = H - T - B; const paso = pasoEje(max), tope = Math.ceil(max / paso) * paso;
+    const y = (v) => T + ah - v / tope * ah; const ancho = aw / n, bw = Math.max(1, Math.min(ancho - (ancho > 6 ? 2 : 0), 46)); const svg = sv('svg', { viewBox: '0 0 ' + W + ' ' + H, width: W, height: H, role: 'img', 'aria-label': g.nombre });
+    for (let v = 0; v <= tope + paso / 2; v += paso) svg.append(sv('line', { x1: L, x2: W - R, y1: y(v), y2: y(v), class: v ? 'viz-guia' : 'viz-base' }), sv('text', { x: L - 8, y: y(v) + 4, 'text-anchor': 'end', class: 'viz-eje' }, corto(v)));
+    const cada = Math.max(1, Math.ceil(n / Math.max(4, Math.floor(aw / 64)))); const tip = h('div', { class: 'viz-tip hidden' }); const caja = h('div', { class: 'viz-lienzo' }, svg, tip);
+    vals.forEach((v, i) => { const x = L + i * ancho + (ancho - bw) / 2, r = Math.min(4, bw / 2), y0 = y(0), y1 = Math.min(y(v), y0 - (v > 0 ? 1 : 0)), alto = y0 - y1;
+      const barra = v > 0 ? sv('path', { class: 'viz-col', d: alto > r ? 'M' + x + ',' + y0 + 'V' + (y1 + r) + 'Q' + x + ',' + y1 + ' ' + (x + r) + ',' + y1 + 'H' + (x + bw - r) + 'Q' + (x + bw) + ',' + y1 + ' ' + (x + bw) + ',' + (y1 + r) + 'V' + y0 + 'Z' : 'M' + x + ',' + y0 + 'V' + y1 + 'H' + (x + bw) + 'V' + y0 + 'Z' }) : null;
+      if (barra) svg.append(barra); if (i % cada === 0) svg.append(sv('text', { x: x + bw / 2, y: H - 8, 'text-anchor': 'middle', class: 'viz-eje' }, etq(g.etiquetas[i])));
+      const zona = sv('rect', { x: L + i * ancho, y: T, width: ancho, height: ah, class: 'viz-zona' }, sv('title', {}, g.etiquetas[i] + ': ' + fmt(g.valores[i], g.fmt)));
+      zona.addEventListener('pointerenter', () => { if (barra) barra.classList.add('on'); tip.replaceChildren(h('span', {}, /^\d{4}-/.test(g.etiquetas[i]) ? fFecha(g.etiquetas[i]) : String(g.etiquetas[i])), h('b', {}, fmt(g.valores[i], g.fmt))); tip.classList.remove('hidden');
+        const cx = x + bw / 2; tip.style.left = Math.min(Math.max(cx, 70), W - 70) + 'px'; tip.style.top = Math.max(y1 - 8, 44) + 'px'; });
+      zona.addEventListener('pointerleave', () => { if (barra) barra.classList.remove('on'); tip.classList.add('hidden'); }); svg.append(zona); });
+    return h('div', { class: 'viz' }, h('div', { class: 'viz-nombre' }, g.nombre), h('div', { class: 'viz-scroll' }, caja));
+  }
   function pintarBloques(res) {
     const out = [];
     (res.avisos || []).forEach((a) => out.push(h('div', { class: 'notice' }, a)));
@@ -376,7 +400,7 @@
       if (b.kpis) out.push(h('div', { class: 'stack' }, h('h2', {}, b.titulo), h('div', { class: 'kpis' }, b.kpis.map((k) => h('div', { class: 'kpi' }, h('span', {}, k.l), h('b', {}, fmt(k.v, k.f)))))));
       if (b.tabla) { const t = b.tabla;
         out.push(h('div', { class: 'card stack' }, h('div', { class: 'row' }, h('h2', { class: 'grow' }, b.titulo),
-            h('button', { class: 'btn sm', type: 'button', onclick: () => csv(b.titulo.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 40), t.cols, t.filas.map((f) => f.map((v) => (v && typeof v === 'object' ? v.v : v)))) }, 'Exportar CSV')),
+            h('button', { class: 'btn sm', type: 'button', onclick: () => csv(b.titulo.replace(/[^a-zA-Z0-9]+/g, '_').slice(0, 40), t.cols, t.filas.map((f) => f.map((v) => (v && typeof v === 'object' ? v.v : v)))) }, 'Exportar CSV')), b.grafica ? grafica(b.grafica) : null,
           h('div', { class: 'table-wrap sticky-first' }, h('table', {}, h('thead', {}, h('tr', {}, t.cols.map((c, i) => h('th', { class: i ? 'num' : '' }, c)))),
             h('tbody', {}, t.filas.map((f) => h('tr', {}, f.map((v, i) => { const val = v && typeof v === 'object' ? v.v : v;
               return h('td', { class: (i ? 'num' : '') + (typeof val === 'number' && val < 0 ? ' neg' : '') }, fmt(v, t.fmts[i])); }))))))));
@@ -400,7 +424,7 @@
 
   // ---------------------------------------------------------------- Soft Restaurant: ventas importadas del POS (solo lectura)
   // Los mismos puestos que define la base en sr_puede_ver / sr_puede_sincronizar: aquí solo se decide qué mostrar.
-  const SR_VER = ['super_admin', 'direccion', 'administrador', 'jefe_operaciones', 'analista_contable'], SR_SYNC = ['super_admin', 'direccion', 'administrador'];
+  const SR_VER = ['super_admin', 'direccion', 'administrador'], SR_SYNC = ['super_admin', 'direccion', 'administrador'];
   async function srLeer(desde, hasta, reportes) {
     const out = []; const PAG = 1000; out.incompleto = false;
     for (let i = 0; ; i++) { if (i >= 80) { out.incompleto = true; break; } let q = db.from('sr_datos').select('reporte, empresa, fecha, clave, datos').gte('fecha', desde).lte('fecha', hasta);
@@ -433,7 +457,7 @@
       const u = (ult || []).find((x) => x.datos && x.datos.total > 0); const l = (logs || [])[0];
       const extra = { ultimoDia: u ? fFecha(u.fecha) : null, ultimaSync: l ? fFecha(l.iniciado_en, true) + ' (' + (l.origen === 'auto' ? 'automática' : 'manual') + ', ' + (l.terminado_en === null ? 'en curso' : l.ok ? 'correcta' : 'con errores: ' + (l.mensaje || '')) + ')' : null };
       let res; try { res = window.LDCalc.SR(datos, capturas, { desde: desde.value, hasta: hasta.value }, extra); } catch (e) { res = { avisos: ['No fue posible calcular los reportes: ' + e.message], bloques: [] }; }
-      if (!l) res.avisos.unshift('Aún no se ha importado información de Soft Restaurant.' + (esRol(...SR_SYNC) ? ' Usa "Importar de Soft Restaurant" para traer el periodo elegido.' : ' Pide a Administración o Dirección que la importe.'));
+      if (!l) res.avisos.unshift('Aún no se ha importado información de Soft Restaurant.' + (esRol(...SR_SYNC) ? ' Usa "Importar de Soft Restaurant" para traer el periodo elegido.' : ''));
       if (datos.incompleto) res.avisos.unshift('El periodo tiene demasiados renglones y se muestra incompleto: elige un periodo más corto.');
       if (mio === turno) cuerpo.replaceChildren(...pintarBloques(res));
      } catch (e) { if (mio === turno) cuerpo.replaceChildren(h('div', { class: 'notice' }, 'No fue posible cargar los reportes: ' + msgErr(e))); } }

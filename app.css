@@ -175,3 +175,16 @@ dialog { border-radius: 20px; background: var(--surface); color: var(--ink); } d
 .foto-campo { display: grid; gap: 8px; justify-items: start; }
 .evidencia-caja { max-width: 100%; }
 .evidencia { display: block; max-width: 100%; max-height: 340px; border-radius: 8px; border: 1px solid rgba(0, 63, 83, .18); }
+
+/* Gráficas de los reportes de ventas: una serie, un tono (noche); texto en tinta, rejilla discreta. */
+.viz { display: grid; gap: 8px; } .viz-nombre { font-size: 12px; color: var(--ink-2); }
+.viz-scroll { overflow-x: auto; } .viz-lienzo { position: relative; width: max-content; margin: 0 auto; }
+.viz svg { display: block; } .viz-guia { stroke: var(--line); stroke-width: 1; } .viz-base { stroke: var(--ink-2); stroke-width: 1; }
+.viz-eje { font-size: 11px; fill: var(--ink-2); font-family: var(--font); } .viz-col { fill: var(--brand); } .viz-col.on { fill: var(--accent); } .viz-zona { fill: transparent; }
+.viz-tip { position: absolute; transform: translate(-50%, -100%); background: var(--ink); color: #fff; border-radius: 8px; padding: 6px 10px; font-size: 12px; white-space: nowrap; pointer-events: none; display: grid; gap: 1px; text-align: center; z-index: 2; }
+.viz-tip b { font-size: 13px; font-family: var(--font); color: #fff; } .viz-tip.hidden { display: none; }
+.viz-barras { display: grid; gap: 6px; } .viz-fila { display: grid; grid-template-columns: minmax(90px, 220px) 1fr auto; gap: 10px; align-items: center; font-size: 12px; }
+.viz-et { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } .viz-val { font-variant-numeric: tabular-nums; text-align: right; min-width: 84px; }
+.viz-pista { display: block; height: 16px; } .viz-pista i { display: block; height: 100%; background: var(--brand); border-radius: 0 4px 4px 0; min-width: 2px; } .viz-fila:hover .viz-pista i { background: var(--accent); }
+@media (max-width: 560px) { .viz-fila { grid-template-columns: minmax(70px, 110px) 1fr auto; } .viz-val { min-width: 70px; } }
+@media print { .viz-scroll { overflow: visible; } .viz-col, .viz-pista i { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
