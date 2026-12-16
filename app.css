@@ -188,3 +188,8 @@ dialog { border-radius: 20px; background: var(--surface); color: var(--ink); } d
 .viz-pista { display: block; height: 16px; } .viz-pista i { display: block; height: 100%; background: var(--brand); border-radius: 0 4px 4px 0; min-width: 2px; } .viz-fila:hover .viz-pista i { background: var(--accent); }
 @media (max-width: 560px) { .viz-fila { grid-template-columns: minmax(70px, 110px) 1fr auto; } .viz-val { min-width: 70px; } }
 @media print { .viz-scroll { overflow: visible; } .viz-col, .viz-pista i { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
+
+/* Comentarios y respuestas en el detalle de un registro */
+.hilo { display: grid; gap: 8px; } .hilo .com { border-left: 3px solid var(--line); padding: 4px 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.hilo .com.revisa { border-left-color: var(--brand); background: rgba(0,63,83,.04); } .hilo .com.edicion { border-left-color: var(--warn); background: rgba(138,82,0,.05); }
+.hilo textarea { width: 100%; } .badge.info { background: rgba(0,63,83,.1); color: var(--brand); margin-left: 6px; }

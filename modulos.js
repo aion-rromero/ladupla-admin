@@ -558,7 +558,7 @@
       M('efectivo_pos', 'Efectivo según el POS'), M('efectivo_manual', 'Efectivo según la hoja manual'),
       C('ticket', 'Ticket neto', (d) => (!n(d.cuentas) ? null : r2(n(d.venta_neta) / n(d.cuentas))), 'dinero'),
       C('dif_manual', 'Hoja manual − POS', (d) => (n(d.efectivo_manual) === null || n(d.efectivo_pos) === null ? null : r2(n(d.efectivo_manual) - n(d.efectivo_pos))), 'dinero'),
-      A('obs', 'Observación')], traeSR: ['venta_neta', 'cuentas', 'total_iva', 'efectivo_pos'] }, VTA));
+      A('obs', 'Observación')], traeSR: ['venta_neta', 'cuentas', 'total_iva', 'efectivo_pos'], editaRevisor: true }, VTA));
   mod(Object.assign({ clave: 'ld08_mezcla_mensual', libro: 'ld08', nombre: 'Mezcla mensual', tipo: 'tabla', frecuencia: 'Mensual',
     ayuda: 'Alimentos, bebidas, otros, cortesías y descuentos del mes (reporte del POS).',
     campos: [{ k: 'mes', l: 'Mes', t: 'mes', req: 1 }, M('alimentos', 'Alimentos'), M('bebidas', 'Bebidas'), M('otros', 'Otros'), M('cortesias', 'Cortesías'),

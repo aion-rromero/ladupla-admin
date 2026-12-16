@@ -242,7 +242,7 @@
       h('button', { class: 'btn', type: 'button', onclick: () => exportar() }, 'Exportar CSV'));
     view.replaceChildren(cabecera, filtros, cuerpo);
     const camposTabla = m.campos.filter((c) => c.t !== 'seccion' && c.t !== 'nota');
-    const calcRev = (m.revision || []);
+    const calcRev = (m.revision || []); const hilo = (m.rev || []).includes('jefe_operaciones') || !!m.editaRevisor;
 
     function exportar() {
       const cols = ['Fecha', 'Sucursal'].concat(m.campos.filter((c) => c.t !== 'seccion').map((c) => c.l), calcRev.map((c) => 'Revisión · ' + c.l), ['Estado', 'Capturó', 'Capturado', 'Revisó', 'Revisado', 'Motivo de anulación']);
@@ -269,7 +269,7 @@
           h('td', { class: 'nowrap' }, fFecha(r.fecha)), m.horaCaptura ? h('td', { class: 'nowrap' }, new Date(r.creado_en).toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })) : null, camposTabla.map((c) => celda(c, r, ctx)),
           esChk ? [h('td', { class: 'num' }, Object.values(r.datos.items || {}).filter((x) => x.e === 'OK').length), h('td', { class: 'num' + (Object.values(r.datos.items || {}).some((x) => x.e === 'Falla') ? ' neg' : '') }, Object.values(r.datos.items || {}).filter((x) => x.e === 'Falla').length)] : null,
           calcRev.map((c) => (c.t === 'calc' ? celda(c, r, ctx) : celda(c, { datos: r.revision || {} }, ctx))),
-          h('td', {}, badgeEstado(r)), h('td', { class: 'txt' }, nombreDe(r.creado_por))))))),
+          h('td', {}, badgeEstado(r), hilo && (r.comentarios || []).length ? h('span', { class: 'badge info', title: 'Comentarios y respuestas' }, '💬 ' + r.comentarios.length) : null), h('td', { class: 'txt' }, nombreDe(r.creado_por))))))),
         h('p', { class: 'small muted' }, v.length + ' registro(s). Haz clic en un renglón para ver el detalle, corregir, revisar o anular.')));
     }
     function pintarUnico() {
@@ -294,7 +294,7 @@
       }));
     }
     function detalle(r) {
-      const mio = r.creado_por === sesion.user.id; const acciones = [];
+      const mio = r.creado_por === sesion.user.id; const acciones = []; const yoRevise = r.estado === 'revisado' && r.revisado_por === sesion.user.id;
       const cuerpoD = [h('div', { class: 'row' }, badgeEstado(r), h('span', { class: 'muted small' }, 'Fecha: ' + fFecha(r.fecha) + ' · Capturó ' + nombreDe(r.creado_por) + ' el ' + fFecha(r.creado_en, true))),
         fichaDatos(m.campos, r, ctx)];
       if (m.tipo === 'checklist') cuerpoD.push(h('div', { class: 'chk' }, m.items.map((t, i) => { const it = (r.datos.items || {})[i + 1] || {};
@@ -303,7 +303,16 @@
         calcRev.length ? fichaDatos(calcRev, r, ctx, r.revision || {}) : null));
       if (r.estado === 'anulado') cuerpoD.push(h('div', { class: 'notice' }, h('b', {}, 'Anulado por ' + nombreDe(r.anulado_por) + ' el ' + fFecha(r.anulado_en, true)), h('p', {}, 'Motivo: ' + (r.motivo_anulacion || '—'))));
       let d;
-      if (r.estado === 'capturado' && mio && puede(m.clave, 'capturar')) acciones.push(h('button', { class: 'btn', type: 'button', onclick: () => { d.close(); editar(r); } }, 'Corregir'));
+      // Comentarios y respuestas: en los formatos que revisa el Jefe de Operaciones, quien revisa responde a su equipo y quien capturó puede contestar.
+      if (hilo) { const lista = r.comentarios || []; const puedeCom = puede(m.clave, 'revisar') || mio; const txt = h('textarea', { rows: 2, maxlength: 1000, placeholder: puede(m.clave, 'revisar') && !mio ? 'Responde a la observación de tu equipo…' : 'Escribe un comentario…', 'aria-label': 'Comentario' });
+        const bCom = h('button', { class: 'btn', type: 'button', onclick: async () => { const t = txt.value.trim(); if (t.length < 2) { toast('Escribe el comentario.', 'bad'); return; } bCom.disabled = true;
+          try { await run(db.rpc('registro_comentar', { p_id: r.id, p_texto: t }), 'Comentario guardado'); d.close(); await cargar(); const nuevo = filas.find((x) => x.id === r.id); if (nuevo) detalle(nuevo); } catch (e) { bCom.disabled = false; } } }, puede(m.clave, 'revisar') && !mio ? 'Responder' : 'Comentar');
+        cuerpoD.push(h('div', { class: 'hilo' }, h('div', { class: 'seccion' }, 'Comentarios y respuestas'),
+          lista.length ? lista.map((c) => h('div', { class: 'com ' + (c.tipo || '') }, h('div', { class: 'small muted' }, nombreDe(c.por) + ' · ' + (c.tipo === 'revisa' ? 'revisa' : c.tipo === 'edicion' ? 'edición' : 'captura') + ' · ' + fFecha(c.en, true)), h('div', {}, c.texto))) : h('p', { class: 'small muted' }, 'Sin comentarios.'),
+          puedeCom ? h('div', { class: 'row' }, h('div', { class: 'grow' }, txt), bCom) : null)); }
+      if (r.estado === 'capturado' && mio && puede(m.clave, 'capturar')) acciones.push(h('button', { class: 'btn', type: 'button', onclick: () => { d.close(); editar(r); } }, m.editaRevisor ? 'Editar' : 'Corregir'));
+      else if (m.editaRevisor && puede(m.clave, 'revisar') && (r.estado === 'capturado' || yoRevise)) acciones.push(h('button', { class: 'btn', type: 'button', onclick: () => { d.close(); editar(r, null, true); } }, 'Editar'));
+      if (m.editaRevisor && r.estado === 'revisado' && !yoRevise && puede(m.clave, 'revisar')) cuerpoD.push(h('p', { class: 'small muted' }, 'Este registro ya revisado solo puede editarlo quien lo revisó: ' + nombreDe(r.revisado_por) + '.'));
       if (r.estado === 'capturado' && puede(m.clave, 'revisar')) {
         if (mio) cuerpoD.push(h('p', { class: 'small muted' }, 'Segregación de funciones: tú capturaste este registro, por lo que debe revisarlo otra persona (' + rolesTxt(m.rev) + ').'));
         else acciones.push(h('button', { class: 'btn primary', type: 'button', onclick: () => { d.close(); revisar(r); } }, 'Revisar'));
@@ -312,7 +321,7 @@
       d = dialogo(m.nombre, cuerpoD, acciones);
     }
     // previo: fecha, sucursal y campos que se repiten al capturar varios renglones seguidos sin cerrar el formulario.
-    function editar(r, previo) {
+    function editar(r, previo, comoRevisor) {
       const base = r ? r.datos : previo ? previo.datos : (unico && filas.find((x) => x.estado !== 'anulado') ? filas.find((x) => x.estado !== 'anulado').datos : {});
       const fecha = h('input', { type: 'date', value: r ? r.fecha : previo ? previo.fecha : hoy(), required: true, max: masDias(hoy(), 1) });
       const suc = sucursales.length ? h('select', {}, h('option', { value: '' }, '—'), sucursales.map((s) => h('option', { value: s.id }, s.nombre))) : null;
@@ -320,6 +329,9 @@
       const ctxCalc = (c, d) => c.calc(d, ctx, {}, { fecha: fecha.value, datos: d }); ctxCalc.ctx = ctx;
       const f = formulario(m.campos, base, ctxCalc); const chk = m.tipo === 'checklist' ? editorChecklist(m, base) : null;
       const btn = h('button', { class: 'btn primary', type: 'submit' }, r ? 'Guardar corrección' : 'Guardar');
+      // Edición por quien revisa (formatos con editaRevisor): motivo obligatorio y, si ya estaba revisado, elección del estado.
+      const estadoSel = comoRevisor && r.estado === 'revisado' ? h('select', { 'aria-label': 'Estado' }, h('option', { value: 'revisado' }, 'Revisado (se mantiene)'), h('option', { value: 'capturado' }, 'Por revisar (regresa a pendiente)')) : null;
+      const motivo = comoRevisor ? h('input', { type: 'text', maxlength: 500, required: true, minlength: 5, placeholder: 'Qué se corrige y por qué' }) : null;
       const varios = !r && m.tipo === 'tabla'; let seguir = false;
       // Formatos con traeSR: en una captura nueva se pueden traer del POS los valores del día elegido; quien captura los valida y guarda.
       const btnSR = !r && m.traeSR && esRol(...SR_VER) ? h('button', { class: 'btn', type: 'button', onclick: async () => { if (!fecha.value) return; btnSR.disabled = true;
@@ -335,7 +347,8 @@
         const aviso = m.valida ? m.valida(datos, r ? r.datos : null) : null; if (aviso) { toast(aviso, 'bad'); return; }
         btn.disabled = true; if (btnMas) btnMas.disabled = true;
         try {
-          if (r) await run(db.rpc('registro_actualizar', { p_id: r.id, p_datos: datos, p_fecha: fecha.value, p_sucursal: (suc && suc.value) || null }), 'Corrección guardada');
+          if (r && comoRevisor) await run(db.rpc('registro_editar_revisor', { p_id: r.id, p_datos: datos, p_fecha: fecha.value, p_sucursal: (suc && suc.value) || null, p_estado: estadoSel ? estadoSel.value : 'capturado', p_motivo: motivo.value.trim() }), 'Cambios guardados');
+          else if (r) await run(db.rpc('registro_actualizar', { p_id: r.id, p_datos: datos, p_fecha: fecha.value, p_sucursal: (suc && suc.value) || null }), 'Corrección guardada');
           else await run(db.from('registros').insert({ modulo: m.clave, fecha: fecha.value, sucursal_id: (suc && suc.value) || null, datos }), unico ? 'Valores actualizados' : 'Registro guardado');
           d.close(); await cargar(); refrescarPendientes();
           if (otro) { const rep = {}; (m.repite || []).forEach((k) => { if (datos[k] !== undefined) rep[k] = datos[k]; });
@@ -344,17 +357,23 @@
         previo && previo.n ? h('div', { class: 'notice' }, previo.n + ' registro(s) guardado(s) en esta captura. Continúa con el siguiente o cierra la ventana.') : null,
         previo && previo.sr ? h('div', { class: 'notice' }, 'Los importes vienen de Soft Restaurant para la fecha elegida. Valídalos contra el corte, completa lo que falte (propina, hoja manual) y guarda. Si cambias la fecha, vuelve a traerlos.') : null,
         h('div', { class: 'form-grid' }, h('label', { class: 'field' }, unico ? 'Vigente a partir de *' : 'Fecha *', fecha), suc ? h('label', { class: 'field' }, 'Sucursal', suc) : null, btnSR ? h('div', { class: 'field' }, h('span', {}, 'Punto de venta'), btnSR) : null),
-        f.nodo, chk ? chk.nodo : null, h('div', { class: 'row' }, h('span', { class: 'grow small muted' }, '* obligatorio · Quedará a tu nombre y pasará a revisión de: ' + rolesTxt(m.rev)), btnMas, btn));
-      const d = dialogo((r ? 'Corregir · ' : unico ? 'Actualizar · ' : 'Nuevo · ') + m.nombre, form);
+        f.nodo, chk ? chk.nodo : null,
+        comoRevisor ? h('div', { class: 'notice' }, h('b', {}, r.estado === 'revisado' ? 'Estás editando un registro ya revisado por ti.' : 'Estás editando como revisor un registro capturado por ' + nombreDe(r.creado_por) + '.'), h('p', { class: 'small' }, 'El cambio queda registrado con tu nombre, fecha y motivo en los comentarios del registro y en la bitácora de auditoría.'),
+          h('div', { class: 'form-grid' }, estadoSel ? h('label', { class: 'field' }, 'Estado del registro', estadoSel) : null, h('label', { class: 'field' }, 'Motivo del cambio *', motivo))) : null,
+        h('div', { class: 'row' }, h('span', { class: 'grow small muted' }, comoRevisor ? '* obligatorio' : '* obligatorio · Quedará a tu nombre y pasará a revisión de: ' + rolesTxt(m.rev)), btnMas, btn));
+      const d = dialogo((r ? (m.editaRevisor ? 'Editar · ' : 'Corregir · ') : unico ? 'Actualizar · ' : 'Nuevo · ') + m.nombre, form);
       if (previo) { const primero = f.nodo.querySelector('input:not([type=file]), select, textarea'); if (primero) primero.focus(); }
     }
     function revisar(r) {
       const ctxCalc = (c, rv) => c.calc(r.datos || {}, ctx, rv, r); ctxCalc.ctx = ctx;
       const f = calcRev.length ? formulario(calcRev, {}, ctxCalc) : null; const btn = h('button', { class: 'btn primary', type: 'submit' }, 'Confirmar revisión');
+      const respuesta = hilo ? h('textarea', { rows: 2, maxlength: 1000, placeholder: 'Responde a las observaciones de quien capturó; lo verá en el detalle del registro.', 'aria-label': 'Respuesta a tu equipo' }) : null;
       const form = h('form', { class: 'stack', onsubmit: async (e) => { e.preventDefault(); if (f && !f.validar()) return; btn.disabled = true;
-        try { await run(db.rpc('registro_revisar', { p_id: r.id, p_revision: f ? f.leer() : {} }), 'Registro revisado'); d.close(); cargar(); refrescarPendientes(); } catch (err) { btn.disabled = false; } } },
+        try { const resp = respuesta ? respuesta.value.trim() : ''; if (resp.length >= 2) await run(db.rpc('registro_comentar', { p_id: r.id, p_texto: resp }));
+          await run(db.rpc('registro_revisar', { p_id: r.id, p_revision: f ? f.leer() : {} }), 'Registro revisado'); d.close(); cargar(); refrescarPendientes(); } catch (err) { btn.disabled = false; } } },
         h('p', {}, 'Al confirmar, el registro queda cerrado a tu nombre y ya no podrá corregirse. Si tiene un error, anúlalo o pide que lo corrijan antes de revisar.'),
-        fichaDatos(m.campos, r, ctx), f ? [h('div', { class: 'seccion' }, 'Datos de quien revisa'), f.nodo] : null, h('div', { class: 'row' }, h('span', { class: 'grow' }), btn));
+        fichaDatos(m.campos, r, ctx), f ? [h('div', { class: 'seccion' }, 'Datos de quien revisa'), f.nodo] : null,
+        respuesta ? [h('div', { class: 'seccion' }, 'Respuesta a tu equipo (opcional)'), respuesta] : null, h('div', { class: 'row' }, h('span', { class: 'grow' }), btn));
       const d = dialogo('Revisar · ' + m.nombre, form);
     }
     function anular(r) {
